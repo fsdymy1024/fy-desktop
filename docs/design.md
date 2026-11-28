@@ -1,6 +1,6 @@
 # fy-desktop 设计文档
 
-> 版本：v1.4.0 ｜ 最后更新：2026-11-27
+> 版本：v1.5.0 ｜ 最后更新：2026-11-28
 >
 > 对应实现：Rust 1.77+ / Tauri v2 / 原生 ESM（无前端框架）
 >
@@ -34,12 +34,19 @@
 | `--stroke` | `rgba(255,255,255,.52)` | `rgba(255,255,255,.14)` | 1px 内描边 |
 | `--accent` | `#e2622c` | 同 | 强调色，唯一 |
 | `--radius` | `17px` | 同 | 卡片圆角 |
+| `--corner-shape` | `round` / `square` / `superellipse(1.3)` / `superellipse(2)` | 同 | 五档圆角预设的形状 |
+| `--corner-scale` | `1` / `0.45` / `1.19` / `1.84` | 同 | 半径补偿，必须与形状一起切换 |
 | `--shadow` | 双层投影（44px + 8px） | 同，透明度加深 | 悬浮感 |
 
 **尺寸基准**：设计坐标系固定 1920×1080，运行时整体 `transform: scale(ui)`，
 `ui = (屏宽 CSS 像素 / 1920).clamp(1.0, 2.0)`。这样字号只需要按设计像素写一次。
 
 **间距**：只有 4 的倍数。卡片内 padding 12/13，卡片间距 10，格位间距 7（格子需要更紧，属例外）。
+
+**圆角预设**：根节点 `data-corners` 取 `square` / `small` / `classic` / `soft` / `continuous`，
+在控制中心「外观与行为」页切换。形状用 Chromium 139+ 的 `corner-shape` 渐进增强，
+旧 WebView2 回退到原圆角。小按钮、开关、圆点与缩略图不参与切换——半径被钳制后
+超椭圆会变成「App 图标」形状。
 
 > 踩过的坑：`ui` 上限从 1.75 提到 2.0 后，卡片在 4K 上终于不像贴纸了。
 > 但同时暴露另一个问题——CSS 变量改变量不会触发子元素重算，切深色时子元素文字仍是黑色（见第 9 节）。
@@ -506,7 +513,7 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
 ```
 ┌──────────────────── 前端（WebView2，无框架 ESM） ────────────────────┐
 │ main.js      桌面层：启动编排、坐标变换、顶部拖拽条、系统入口浮层   │
-│ hub.js       控制中心：七页渲染、弹层、窗口尺寸与紧凑弹窗            │
+│ hub.js       控制中心：八页渲染、弹层、窗口尺寸与紧凑弹窗            │
 │ widgets.js   八个组件的 DOM 模板与数据绑定（mount 返回更新器）       │
 │ organizer.js 收纳面板渲染、网格拖拽、右键菜单                        │
 │ bridge.js    invoke / listen 薄封装 + 启动重试 + 失败诊断            │
@@ -547,7 +554,7 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
 | `glass_snapshot` | → | 抓屏，返回 1/3 降采样的 base64 底图（模糊由前端 CSS 做） |
 | `set_autostart` | → | 开关开机自启 |
 | `weather_now` / `weather_refresh` | → | 取缓存 / 主动刷新 |
-| `set_material` / `quit_app` / `dev_dump` | → | 材质、退出、诊断 |
+| `set_material` / `set_corners` / `quit_app` / `dev_dump` | → | 材质、圆角预设、退出、诊断 |
 | `metrics` / `weather` / `tray:open-menu` / `autostart:changed` / `tauri://drag-drop` | ← | 后端推送 |
 | `hub:intent` / `hub:action` / `config:changed` / `desktop:changed` / `glass:update` | ← | 后端推送（窗口之间转发，见 4.3.6） |
 
@@ -557,9 +564,10 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
 
 ```jsonc
 {
-  "version": 4,
+  "version": 5,
   "scale": 0,                    // 0 = 自动（按屏宽）
   "material": "glass",           // glass | dusk | solid
+  "corners": "continuous",       // square | small | classic | soft | continuous
   "glass": true,                 // 是否抓屏铺玻璃
   "show_labels": true,
   "autostart": true,
@@ -844,3 +852,4 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
 | v1.0.0 | 正式版基线：最小 CSP、路径归属校验、配置版本号与增量写回、备忘录落盘、测试与 CI 门禁 |
 | v1.1.0 | 分组标题行整行折叠、格子内拖拽排序、图标白底抠除（`SIIGBF_BIGGERSIZEOK` + 边缘检测）、多屏支持、备忘录可编辑、模糊强度可调、正式代码签名证书 |
 | v1.4.0 | 系统入口白名单与 10 常用位、可拖动的全部入口浮层、卡片顶部拖拽条、控制中心「系统入口 / 使用文档」两页、移除「调整布局」入口 |
+| v1.5.0 | 五档圆角风格、控制中心新增「设置」页并重组「外观与行为」、配置新增 `corners` |

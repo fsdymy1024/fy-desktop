@@ -44,6 +44,12 @@ button {
   cursor: pointer;
 }
 
+/* 圆角预设由根节点 data-corners 驱动，桌面层与这里用的是同一组值 */
+:root {
+  --corner-shape: round;
+  --corner-scale: 1;
+}
+
 /* ------------------------------- 材质 ------------------------------- */
 
 .app {
@@ -335,6 +341,7 @@ body[data-mat="solid"] .app {
 body[data-page="widgets"] .page-widgets,
 body[data-page="gallery"] .page-gallery,
 body[data-page="settings"] .page-settings,
+body[data-page="prefs"] .page-prefs,
 body[data-page="groups"] .page-groups,
 body[data-page="launcher"] .page-launcher,
 body[data-page="docs"] .page-docs,
@@ -1650,4 +1657,67 @@ body[data-mat="solid"] .dlg {
   border-radius: 4px;
   padding: 1px 4px;
   white-space: nowrap;
+}
+
+/* ==========================================================================
+   圆角预设（渐进增强）
+   和桌面层同一套规则：Chromium/Edge 139+ 用超椭圆取代圆弧，五套预设由
+   data-corners 切换，半径补偿随形状一起变；不支持的浏览器整块不生效，
+   按上面的原始圆角渲染。只作用于窗口、面板、卡片和对话框等足够大的
+   容器；小按钮、开关、缩略图保持圆形/胶囊，避免半径被钳制后变成
+   「App 图标」形状。
+   ========================================================================== */
+@supports (corner-shape: superellipse(2)) {
+  :root[data-corners='square'] {
+    --corner-shape: square;
+    --corner-scale: 1;
+  }
+
+  :root[data-corners='small'] {
+    --corner-shape: round;
+    --corner-scale: 0.45;
+  }
+
+  :root[data-corners='soft'] {
+    --corner-shape: superellipse(1.3);
+    --corner-scale: 1.19;
+  }
+
+  :root[data-corners='continuous'] {
+    --corner-shape: superellipse(2);
+    --corner-scale: 1.84;
+  }
+
+  .app {
+    border-radius: calc(18px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .sidecard {
+    border-radius: calc(11px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .list,
+  .setcard,
+  .updbox,
+  .rows {
+    border-radius: calc(12px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .gcard {
+    border-radius: calc(10px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .dlg {
+    border-radius: calc(14px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .dlg-list {
+    border-radius: calc(9px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
 }

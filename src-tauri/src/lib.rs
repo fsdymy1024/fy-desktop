@@ -129,6 +129,7 @@ pub fn run() {
             commands::set_weather_place,
             commands::weather_refresh,
             commands::set_material,
+            commands::set_corners,
             commands::check_update,
             commands::download_update,
             commands::install_update,

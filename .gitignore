@@ -40,4 +40,5 @@ src-tauri/scripts/sign.env.json
 # WorkBuddy 本地数据（调试截图、临时预览等）
 .workbuddy/
 
+# 设计示例、截图
 design/

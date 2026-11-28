@@ -24,8 +24,23 @@ const MATERIALS = [
   ['solid', '石墨', '中性深灰，不抓屏、最省']
 ];
 const MAT_NAME = { glass: '玻璃', dusk: '暮色', solid: '石墨' };
-const VIEWS = ['widgets', 'gallery', 'settings', 'groups', 'launcher', 'docs', 'about'];
+const CORNERS = [
+  ['square', '直角', '完全方形，没有圆角'],
+  ['small', '小圆角', '只加一点点弧度'],
+  ['classic', '经典圆弧', '普通 border-radius，原设计值'],
+  ['soft', '柔和连续', '超椭圆 1.3，接近 iOS 60% 平滑'],
+  ['continuous', '苹果连续', '超椭圆 2，曲率连续']
+];
+const CORNER_NAME = {
+  square: '直角',
+  small: '小圆角',
+  classic: '经典圆弧',
+  soft: '柔和连续',
+  continuous: '苹果连续'
+};
+const VIEWS = ['widgets', 'gallery', 'settings', 'prefs', 'groups', 'launcher', 'docs', 'about'];
 const MATERIAL_KEYS = ['glass', 'dusk', 'solid'];
+const CORNER_KEYS = CORNERS.map(([k]) => k);
 
 const H = {
   cfg: null,
@@ -64,6 +79,7 @@ async function boot() {
 
   restorePosition();
   applyMaterial();
+  applyCorners();
   bindEvents();
   renderAll();
   await refreshDesktop();
@@ -182,11 +198,33 @@ function applyMaterial() {
   document.body.dataset.mat = mat;
 }
 
+/** 把圆角预设写到根节点，CSS 变量据此切换形状与半径补偿。 */
+function applyCorners() {
+  const key = CORNER_KEYS.includes(H.cfg?.corners) ? H.cfg.corners : 'continuous';
+  document.documentElement.dataset.corners = key;
+}
+
+function renderCorners() {
+  const seg = $('#cornerseg');
+  if (!seg) return;
+  const current = CORNER_KEYS.includes(H.cfg?.corners) ? H.cfg.corners : 'continuous';
+  seg.innerHTML = CORNERS.map(
+    ([k, label]) => `<button data-corners="${k}" class="${k === current ? 'on' : ''}">${label}</button>`
+  ).join('');
+  const note = $('#corners-note');
+  if (note) {
+    note.textContent = CSS.supports('corner-shape: superellipse(2)')
+      ? '当前：' + CORNER_NAME[current] + '（' + (CORNERS.find(([k]) => k === current)?.[2] || '') + '）'
+      : '当前 WebView2 不支持连续曲率，设置已保存，界面按原圆角显示。';
+  }
+}
+
 function renderAll() {
   renderNav();
   renderWidgets();
   renderGallery();
   renderSettings();
+  renderCorners();
   renderLauncherFavorites();
   renderGroups();
   renderAbout();
@@ -543,6 +581,11 @@ function bindEvents() {
     const scale = e.target.closest('[data-scale]');
     if (scale) return setScale(Number(scale.dataset.scale));
 
+    // 圆角预设。注意根节点也带 data-corners，必须限定到按钮，
+    // 否则 closest 会命中根节点，把后面所有开关/动作都吞掉。
+    const corner = e.target.closest('#cornerseg button[data-corners]');
+    if (corner) return setCorners(corner.dataset.corners);
+
     // 开关
     const sw = e.target.closest('[data-switch]');
     if (sw) return toggleSwitch(sw.dataset.switch);
@@ -633,10 +676,12 @@ function bindEvents() {
     H.cfg = p;
     H.autostart = p.autostart ?? H.autostart;
     applyMaterial();
+    applyCorners();
     // 这条事件多半是「我们自己刚发出去的操作，桌面执行完又广播回来」。
     // 结构没变就只同步颜色和开关：否则每点一次开关/材质都重绘整个窗口。
     if (before === cfgSig(p)) {
       if (matBefore !== p.material) renderMaterialRows();
+      renderCorners();
       renderSwitches();
       return;
     }
@@ -693,6 +738,16 @@ function setScale(v) {
   renderSettings();
   renderWidgets();
   send({ type: 'set-scale', scale: v });
+}
+
+function setCorners(key) {
+  if (!CORNER_KEYS.includes(key) || key === H.cfg.corners) return;
+  H.cfg.corners = key;
+  applyCorners();
+  renderCorners();
+  invoke('set_corners', { corners: key })
+    .then(() => toast(`圆角已切换为「${CORNER_NAME[key]}」`))
+    .catch((e) => toast(`圆角设置失败：${e?.message || e}`));
 }
 
 async function toggleSwitch(key) {

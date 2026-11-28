@@ -73,6 +73,7 @@ async function boot() {
 
   layoutStage();
   applyMaterial();
+  applyCorners();
   setShowSeconds(S.cfg.show_seconds !== false);
 
   normalizeSizes();
@@ -139,6 +140,14 @@ function layoutStage() {
 function applyMaterial() {
   document.body.dataset.material = S.cfg.material || 'glass';
   document.body.dataset.labels = S.cfg.show_labels === false ? '0' : '1';
+}
+
+/** 圆角预设由根节点 data-corners 驱动，两个窗口的 CSS 变量同源。 */
+function applyCorners() {
+  const key = ['square', 'small', 'classic', 'soft', 'continuous'].includes(S.cfg?.corners)
+    ? S.cfg.corners
+    : 'continuous';
+  document.documentElement.dataset.corners = key;
 }
 
 /** 卡片的 data-material 是渲染时写死的，只改 body 不会动它。
@@ -1265,6 +1274,7 @@ function onConfigChanged(cfg) {
   const prev = S.cfg;
   const labelsChanged = (prev.show_labels !== false) !== (cfg.show_labels !== false);
   const secChanged = (prev.show_seconds !== false) !== (cfg.show_seconds !== false);
+  const cornersChanged = (prev.corners || 'continuous') !== (cfg.corners || 'continuous');
   const favBefore = JSON.stringify(prev.launcher_favorites || []);
 
   adoptConfig(cfg);
@@ -1276,8 +1286,10 @@ function onConfigChanged(cfg) {
   S.cfg.show_seconds = cfg.show_seconds !== false;
   S.cfg.scale = Number(cfg.scale) || 0;
   S.cfg.material = cfg.material || 'glass';
+  S.cfg.corners = cfg.corners || 'continuous';
 
   if (labelsChanged) applyMaterial();
+  if (cornersChanged) applyCorners();
   if (secChanged) setShowSeconds(S.cfg.show_seconds);
   if (favChanged) {
     for (const [id, m] of S.mounted) {

@@ -40,5 +40,9 @@ pub const GROUP_COLORS: [&str; 7] = [
 /// 合法材质枚举。空串表示「跟随全局」
 pub const MATERIALS: [&str; 3] = ["glass", "dusk", "solid"];
 
+/// 圆角预设：square=直角，small=小圆角，classic=经典圆弧，
+/// soft=柔和连续，continuous=苹果连续
+pub const CORNERS: [&str; 5] = ["square", "small", "classic", "soft", "continuous"];
+
 /// 三档尺寸的标识
 pub const SIZES: [&str; 3] = ["s", "m", "l"];

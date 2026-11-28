@@ -48,6 +48,10 @@
     0 3px 8px -4px rgba(46, 28, 14, 0.22);
 
   --radius: 17px;
+  /* 圆角预设由根节点 data-corners 驱动：classic / soft / continuous。
+     scale 是超椭圆相对同视觉大小圆弧的半径补偿，形状与半径必须一起切换。 */
+  --corner-shape: round;
+  --corner-scale: 1;
   --gap: 10px;
 
   --noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
@@ -3163,4 +3167,76 @@ body[data-material="solid"] .cell.empty .ic {
   border-top: 1px solid var(--pop-line, rgba(255, 255, 255, 0.1));
   font-size: 8.5px;
   color: var(--pop-ink3, rgba(238, 243, 250, 0.38));
+}
+
+/* ==========================================================================
+   圆角预设（渐进增强）
+   Chromium/Edge 139+ 的 corner-shape 用超椭圆取代四分之一圆弧：直边与弧
+   相接处曲率从 0 连续变化，没有普通 border-radius 的轻微折痕。
+   五套预设由 data-corners 切换；半径补偿与形状一起变，视觉大小不变。
+   不支持的浏览器整块规则不生效，保留上面的原始圆角；按钮、胶囊、圆点
+   和缩略图不在此列——它们尺寸小、半径会被钳制，换成超椭圆会变成
+   「App 图标」形状。
+   ========================================================================== */
+@supports (corner-shape: superellipse(2)) {
+  :root[data-corners='square'] {
+    --corner-shape: square;
+    --corner-scale: 1;
+  }
+
+  :root[data-corners='small'] {
+    --corner-shape: round;
+    --corner-scale: 0.45;
+  }
+
+  :root[data-corners='soft'] {
+    --corner-shape: superellipse(1.3);
+    --corner-scale: 1.19;
+  }
+
+  :root[data-corners='continuous'] {
+    --corner-shape: superellipse(2);
+    --corner-scale: 1.84;
+  }
+
+  .surface {
+    border-radius: calc(var(--radius) * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .gal {
+    border-radius: calc(22px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .gcard {
+    border-radius: calc(14px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .place-item {
+    border-radius: calc(10px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  #menu,
+  #traymenu .tm {
+    border-radius: calc(11px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .modal-card {
+    border-radius: calc(18px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  .ab {
+    border-radius: calc(22px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
+
+  #launcher-pop {
+    border-radius: calc(16px * var(--corner-scale));
+    corner-shape: var(--corner-shape);
+  }
 }

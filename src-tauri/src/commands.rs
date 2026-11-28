@@ -1,7 +1,7 @@
 //! 暴露给前端的命令。命名统一 `域:动作`。
 
 use crate::config::Config;
-use crate::consts::MATERIALS;
+use crate::consts::{CORNERS, MATERIALS};
 use crate::desktop::{self, glass, icons, DesktopView};
 use crate::state::{AppState, HubPending};
 use crate::weather::{self, Weather};
@@ -774,6 +774,17 @@ pub fn set_material(app: AppHandle, state: State<'_, AppState>, material: String
         return;
     }
     state.with_config(|c| c.material = material);
+    broadcast_config(&app);
+}
+
+/// 圆角预设：白名单校验后再落盘，和材质走同一条广播路径
+#[tauri::command]
+pub fn set_corners(app: AppHandle, state: State<'_, AppState>, corners: String) {
+    if !CORNERS.contains(&corners.as_str()) {
+        eprintln!("[config] 忽略非法圆角预设：{corners}");
+        return;
+    }
+    state.with_config(|c| c.corners = corners);
     broadcast_config(&app);
 }
 

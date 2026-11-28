@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub const CONFIG_VERSION: u32 = 4;
+pub const CONFIG_VERSION: u32 = 5;
 
 /// 最小吸附网格 / 最小缝隙（设计像素）。和前端 main.js 的 GRID / GAP 是同一套数。
 pub const GRID: f64 = 6.0;
@@ -122,6 +122,9 @@ pub struct Config {
     /// glass | dusk | solid
     #[serde(default = "d_material")]
     pub material: String,
+    /// classic | soft | continuous
+    #[serde(default = "d_corners")]
+    pub corners: String,
     #[serde(default)]
     pub widgets: Vec<WidgetCfg>,
     pub organizer: OrganizerCfg,
@@ -153,6 +156,9 @@ pub struct Config {
 
 fn d_material() -> String {
     "glass".into()
+}
+fn d_corners() -> String {
+    "continuous".into()
 }
 fn d_true() -> bool {
     true
@@ -200,6 +206,7 @@ impl Config {
             rev: 1,
             scale: 0.0,
             material: d_material(),
+            corners: d_corners(),
             widgets: vec![
                 widget("weather", col_x, 42.0),
                 widget("clock", col_x, 150.0),
@@ -407,6 +414,9 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
     };
     if !crate::consts::MATERIALS.contains(&cfg.material.as_str()) {
         cfg.material = d_material();
+    }
+    if !crate::consts::CORNERS.contains(&cfg.corners.as_str()) {
+        cfg.corners = d_corners();
     }
 
     let mut seen = std::collections::HashSet::new();
