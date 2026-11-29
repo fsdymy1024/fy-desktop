@@ -27,6 +27,9 @@ let box = null;
 /** 上一次量到的菜单尺寸（CSS 像素）。窗口没显示过时万一量不出尺寸，用它兜底。 */
 let lastSize = null;
 
+/** 每次 show/hide 都加一；await 回来后靠它丢掉已经过期的那次 show。 */
+let showGeneration = 0;
+
 const dpr = () => window.devicePixelRatio || 1;
 
 const TICK = '<span class="tm-tick" aria-hidden="true">✓</span>';
@@ -122,6 +125,7 @@ function place(mw, mh, rect) {
 }
 
 async function hide() {
+  showGeneration += 1;
   if (!box) return;
   box = null;
   host.hidden = true;
@@ -134,17 +138,24 @@ async function show(rect) {
   if (!rect || typeof rect.x !== 'number') return;
   // 连点两次托盘：先把上一次收掉，避免两套 DOM 叠在一起
   await hide();
+  const gen = ++showGeneration;
+  // 早期 box 还没创建，不能拿它当「还活着」的条件；只看代次号。
+  // DOM 建好之后再额外比 box === el，防止菜单盒被 later show 换掉。
+  const alive = () => gen === showGeneration;
 
   // 材质跟着全局配置走；勾选态以注册表里的真实值为准（可能被系统/清理工具改过）
   const cfg = await invoke('get_config').catch(() => null);
+  if (!alive()) return;
   document.body.dataset.material = cfg?.material || 'glass';
   const autostart = await invoke('get_autostart').catch(() => !!cfg?.autostart);
+  if (!alive()) return;
 
   host.innerHTML = markup(autostart, cfg?.show_seconds);
   host.hidden = false;
-  box = host.firstElementChild;
-  box.style.left = `${PAD}px`;
-  box.style.top = `${PAD}px`;
+  const el = host.firstElementChild;
+  box = el;
+  el.style.left = `${PAD}px`;
+  el.style.top = `${PAD}px`;
 
   // 先等字体就绪再量尺寸：MiSans 之类首次加载会把按钮撑高，量早了最后一项
   // 「退出 fy-desktop」会被窗口底边裁掉，点上去落在窗口外，看起来就是「退出没反应」。
@@ -153,12 +164,14 @@ async function show(rect) {
   } catch {
     /* 没有 FontFaceSet 就直接量 */
   }
+  // 期间又右键/点外面收起了菜单：DOM 已换，这一轮量出来的尺寸没有意义。
+  if (!alive() || box !== el) return;
   // 窗口此刻还是隐藏的，但 WebView 已经完成布局，量得到。
   // 万一量到 0（窗口还没真正呈现过），退回上一次的尺寸；连上一次也没有就用一个
   // 足够大的保底值——宁可留白多一点，也不能把菜单裁掉。
-  const mw = box.offsetWidth || lastSize?.[0] || 200;
-  const mh = box.offsetHeight || lastSize?.[1] || 260;
-  if (box.offsetWidth && box.offsetHeight) lastSize = [mw, mh];
+  const mw = el.offsetWidth || lastSize?.[0] || 200;
+  const mh = el.offsetHeight || lastSize?.[1] || 260;
+  if (el.offsetWidth && el.offsetHeight) lastSize = [mw, mh];
   const at = place(mw, mh, rect);
 
   const d = dpr();
@@ -199,14 +212,16 @@ host.addEventListener('click', async (e) => {
   const log = (msg) => invoke('hub_log', { msg: `[tray] ${msg}` }).catch(() => {});
   if (act === 'quit') {
     await log('点击 quit');
-    // 不再先 hide()：退出时菜单会随进程一起消失，先藏小窗反而让 IPC 和退出抢顺序。
-    // 两条路一起走：小窗直接调命令，同时让主窗口兜底执行（它的退出按钮已验证可用）。
-    emitTo('main', 'tray:act', 'quit').catch((err) =>
-      log(`转发主窗口失败：${err?.message || err}`)
-    );
+    // 主窗口兜底必须在 process::exit 之前发出去，否则这条事件永远不会被执行。
+    try {
+      await emitTo('main', 'tray:act', 'quit');
+      await log('已转发主窗口');
+    } catch (err) {
+      await log(`转发主窗口失败：${err?.message || err}`);
+    }
+    // quit_app 直接 process::exit，调用之后的 await 不会有机会运行，日志只放在调用前。
     try {
       await invoke('quit_app');
-      await log('quit_app 已调用');
     } catch (err) {
       await log(`quit_app 失败：${err?.message || err}`);
     }

@@ -191,7 +191,11 @@ pub fn run() {
                     // 这两扇窗创建时 visible:false，还没被 DWM 建过帧，趁现在把
                     // 「非客户区不渲染 + 零边距」压进去，首次显示时就不该再画。
                     if label != "main" {
-                        window::strip_dwm_frame(hwnd, true);
+                        // DWM 在窗口创建时烘焙的非客户区改不掉；侧窗用 WM_NCCALCSIZE
+                        // 让客户区铺满整个窗口，CSS 圆角继续决定形状。
+                        let msg = format!("[window] setup 侧窗检查 label={label} hwnd={hwnd:x}");
+                        crate::desktop::log_launch(&msg);
+                        window::make_client_full(hwnd);
                     }
                 }
             }
@@ -363,8 +367,13 @@ pub fn run() {
             if let tauri::WindowEvent::Focused(on) = event {
                 #[cfg(windows)]
                 if let Ok(h) = win.hwnd() {
-                    window::reassert_dwm_frame(h.0 as isize);
-                    window::dump_frames(h.0 as isize, if *on { "激活" } else { "失活" });
+                    let hwnd = h.0 as isize;
+                    if win.label() == "main" {
+                        window::reassert_dwm_frame(hwnd);
+                    } else {
+                        window::make_client_full(hwnd);
+                    }
+                    window::dump_frames(hwnd, if *on { "激活" } else { "失活" });
                 }
             }
 

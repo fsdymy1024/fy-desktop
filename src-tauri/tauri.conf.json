@@ -44,6 +44,7 @@
         "alwaysOnTop": true,
         "dragDropEnabled": false,
         "backgroundColor": "#00000000",
+        "noRedirectionBitmap": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
       },
       {
@@ -62,6 +63,7 @@
         "alwaysOnBottom": false,
         "dragDropEnabled": false,
         "backgroundColor": "#00000000",
+        "noRedirectionBitmap": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
       },
       {
@@ -80,6 +82,7 @@
         "alwaysOnTop": true,
         "dragDropEnabled": false,
         "backgroundColor": "#00000000",
+        "noRedirectionBitmap": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
       }
     ],

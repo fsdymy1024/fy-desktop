@@ -5,7 +5,7 @@
  * 所以后端报上来的热区要乘 devicePixelRatio，拖拽位移要除以 scale。
  */
 
-import { invoke, invokeRetry, listen, emitTo, unlistenAll } from './bridge.js';
+import { invoke, invokeRetry, listen, emitTo } from './bridge.js';
 import { REGISTRY, setShowSeconds, SIZE_LABEL, dimsOf, GAP, MW, launcherSvg } from './widgets.js';
 import { renderOrganizer, groupAtPoint, resetLoose, clearIconCache } from './organizer.js';
 import { clamp } from './util.js';
@@ -602,6 +602,9 @@ function startDrag(e, el, w) {
     w.y = Math.round(hitY ? clamp(hitY.pos, 0, S.design.h - w.h) : onGrid(ny));
     showGuides(hitX?.line ?? null, hitY?.line ?? null);
     place(el, w);
+    // 看门狗只在「停止移动」后计时；一直在拖不该被 30 秒强制结束。
+    clearTimeout(watchdog);
+    watchdog = setTimeout(finish, 5000);
   };
 
   const finish = () => {
@@ -1175,6 +1178,7 @@ function kickRepaint() {
 }
 
 let lastHitSig = '';
+let lastHitErrAt = 0;
 
 function updateHit() {
   const rects = [];
@@ -1232,7 +1236,13 @@ function updateHit() {
         kickRepaint();
       }
     })
-    .catch(() => {});
+    .catch((err) => {
+      const now = Date.now();
+      if (now - lastHitErrAt > 2000) {
+        lastHitErrAt = now;
+        console.warn('[hit] 设置热区失败', err);
+      }
+    });
 }
 
 /** 写入配置。后端返回它最终采纳的那份（含新的 rev），
@@ -1885,11 +1895,8 @@ function bindGlobalEvents() {
   // 句柄留着给 pagehide 清掉，否则页面重建后会有两条定时器一起跑。
   hitTimer = setInterval(updateHit, 500);
 
-  // 页面被 WebView2 回收/重载前统一退订，避免同一事件被处理两次
-  window.addEventListener('pagehide', () => {
-    unlistenAll();
-    clearInterval(hitTimer);
-  });
+  // 退订统一由 bridge.js 的 pagehide 处理；这里只清自己的定时器。
+  window.addEventListener('pagehide', () => clearInterval(hitTimer));
 
   loadWeatherOnce();
 }

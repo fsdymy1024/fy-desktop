@@ -106,11 +106,11 @@ pub fn spawn_hit_guard(app: AppHandle) {
         let main_hwnd = app
             .get_webview_window("main")
             .map(|w| crate::commands::hwnd_of(&w));
-        // 控制中心 / 托盘菜单同样会被 tao 把 WS_CAPTION 加回来（每次 show / 激活都会
-        // 按 window_state 重算一遍样式）。它们一有标题栏，DWM 就画 30px 标题栏 +
-        // 四周 7px 边框，偏偏这两扇窗的内容是透明/圆角的，那圈白底就露出来了。
+        // 控制中心 / 托盘菜单 / 独立弹窗同样会被 tao 把 WS_CAPTION 加回来（每次 show
+        // / 激活都会按 window_state 重算一遍样式）。它们一有标题栏，DWM 就画 30px
+        // 标题栏 + 四周 7px 边框，偏偏这几扇窗的内容是透明/圆角的，那圈白底就露出来了。
         #[cfg(windows)]
-        let side_hwnds: Vec<(&'static str, isize)> = ["hub", "traypop"]
+        let side_hwnds: Vec<(&'static str, isize)> = ["hub", "traypop", "dlg"]
             .into_iter()
             .filter_map(|l| {
                 app.get_webview_window(l)
@@ -148,7 +148,7 @@ pub fn spawn_hit_guard(app: AppHandle) {
                         "[window] {label} 标题栏被系统加回来了，重新摘一次"
                     ));
                     strip_caption(*hwnd);
-                    strip_dwm_frame(*hwnd, false);
+                    make_client_full(*hwnd);
                 }
             }
 
@@ -448,11 +448,17 @@ pub fn dump_frames(hwnd: isize, tag: &str) {
 
     use std::sync::Mutex;
     static LAST: Mutex<String> = Mutex::new(String::new());
+    // tag（启动/激活/失活/拖拽开始）只用于日志可读性，不能进去重键：
+    // 否则每次焦点切换 tag 都变，下面的去重永远不生效，launch.log 会一直增长。
+    let key = line
+        .strip_prefix(&format!("[window] {tag} "))
+        .unwrap_or(&line)
+        .to_string();
     if let Ok(mut last) = LAST.lock() {
-        if *last == line {
+        if *last == key {
             return;
         }
-        *last = line.clone();
+        *last = key;
     }
     crate::desktop::log_launch(&line);
 }
@@ -806,6 +812,98 @@ pub fn strip_caption(hwnd: isize) {
 #[cfg(not(windows))]
 pub fn strip_caption(_hwnd: isize) {}
 
+/// 侧窗专用：接管 `WM_NCCALCSIZE`，让客户区覆盖整个窗口。
+///
+/// 光摘 `WS_CAPTION` 不够：DWM 在 `CreateWindowEx` 时就已经按当时的样式建好了帧，
+/// 那层标题栏/边框是烘焙进去的，之后改样式或 DWM 属性都去不掉（见本文件顶部注释）。
+/// 标准无边框窗口的做法就是 subclass 窗口过程，在 `WM_NCCALCSIZE` 返回 0，
+/// 让系统别再预留非客户区。这样 WebView 能画满整个窗口，CSS 圆角仍然决定形状，
+/// 不需要对窗口做任何固定裁剪。
+#[cfg(windows)]
+pub fn make_client_full(hwnd: isize) {
+    use std::sync::Mutex;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, DefWindowProcW, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos,
+        GWLP_WNDPROC, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        WM_NCCALCSIZE, WNDPROC,
+    };
+
+    static PROCS: Mutex<Vec<(isize, WNDPROC, isize)>> = Mutex::new(Vec::new());
+    static NCC_HITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    unsafe extern "system" fn side_proc(
+        h: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_NCCALCSIZE && wparam.0 != 0 {
+            if NCC_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                let msg = format!("[window] 侧窗 WM_NCCALCSIZE 已接管 hwnd={:x}", h.0 as isize);
+                eprintln!("{msg}");
+                crate::desktop::log_launch(&msg);
+            }
+            return LRESULT(0);
+        }
+        let key = h.0 as isize;
+        let prev = PROCS
+            .lock()
+            .ok()
+            .and_then(|g| g.iter().find(|(k, _, _)| *k == key).map(|(_, p, _)| *p));
+        match prev {
+            Some(p) => CallWindowProcW(p, h, msg, wparam, lparam),
+            None => DefWindowProcW(h, msg, wparam, lparam),
+        }
+    }
+
+    let h = HWND(hwnd as *mut _);
+    let key = hwnd;
+    unsafe {
+        let new: WNDPROC = Some(side_proc);
+        let new_raw: isize = std::mem::transmute(new);
+        let current = GetWindowLongPtrW(h, GWLP_WNDPROC);
+        // tao 在 set_size / 激活时可能重新设置 WNDPROC，发现被覆盖就重新挂。
+        let already = PROCS
+            .lock()
+            .map(|g| g.iter().any(|(k, _, ours)| *k == key && *ours == current))
+            .unwrap_or(false);
+        if already {
+            return;
+        }
+        let prev: WNDPROC = if current == new_raw {
+            // 已经是自己的过程但记录丢了：别把ours当prev，否则会递归。
+            PROCS
+                .lock()
+                .ok()
+                .and_then(|g| g.iter().find(|(k, _, _)| *k == key).map(|(_, p, _)| *p))
+                .unwrap_or(None)
+        } else {
+            std::mem::transmute(current)
+        };
+        if let Ok(mut g) = PROCS.lock() {
+            g.retain(|(k, _, _)| *k != key);
+            g.push((key, prev, new_raw));
+        }
+        SetWindowLongPtrW(h, GWLP_WNDPROC, new_raw);
+        let msg = format!("[window] 侧窗 subclass 安装/刷新 hwnd={hwnd:x}");
+        eprintln!("{msg}");
+        crate::desktop::log_launch(&msg);
+        let _ = SetWindowPos(
+            h,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn make_client_full(_hwnd: isize) {}
+
 /// 关掉 DWM 给窗口画的非客户区（标题栏 / 边框 / 圆角）。
 ///
 /// **卡片顶边那条白条就是没关 NC 渲染造成的**：窗口被激活时 DWM 会在窗口顶部
@@ -1057,10 +1155,18 @@ pub fn apply_window_region(app: &AppHandle, state: &AppState) {
     let hwnd = HWND(crate::commands::hwnd_of(&win) as *mut _);
 
     // NC 渲染是窗口级属性，第一次动手时清一次就够（之后的激活由 reassert_dwm_frame 负责）
-    static FRAME_STRIPPED: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
-    if !FRAME_STRIPPED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        strip_dwm_frame(crate::commands::hwnd_of(&win), true);
+    // NC 渲染是窗口级属性：按 hwnd 记，窗口重建后还能再清一次。
+    static FRAME_STRIPPED: std::sync::Mutex<Vec<isize>> = std::sync::Mutex::new(Vec::new());
+    let raw = crate::commands::hwnd_of(&win);
+    let need = match FRAME_STRIPPED.lock() {
+        Ok(mut done) if !done.contains(&raw) => {
+            done.push(raw);
+            true
+        }
+        _ => false,
+    };
+    if need {
+        strip_dwm_frame(raw, true);
     }
     let ok = unsafe {
         match &target {

@@ -106,6 +106,8 @@ function installTopProbe(setEdit) {
   };
 
   window.addEventListener('keydown', (e) => {
+    // F5 不拦的话 WebView 会顺手刷新，F4~F9 的探针状态全被清掉。
+    if (/^F[4-9]$/.test(e.key)) e.preventDefault();
     if (e.key === 'F4') {
       state.floor = !state.floor;
       apply();

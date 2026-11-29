@@ -81,3 +81,7 @@ export function unlistenAll() {
     p.then((un) => un()).catch(() => {});
   }
 }
+
+// 所有窗口统一在这里退订：以前只有 main.js 自己做了，hub / traypop / dlg
+// 在 WebView2 回收重建后旧订阅还在，同一个意图会被处理两次。
+window.addEventListener('pagehide', unlistenAll);

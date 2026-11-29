@@ -19,7 +19,7 @@ const RADIUS = { square: 0, small: 6, classic: 14, soft: 17, continuous: 26 };
 
 const D = { cfg: null, version: '' };
 let toastTimer = 0;
-let bgUrl = ''; // 桌面底图缓存：抓屏+编码要几百毫秒，没必要每次弹窗都做
+let lastIntentSeq = 0; // 事件与 pending 兜底可能送同一份意图，按后端序号去重
 
 const appWindow = (() => {
   try {
@@ -54,6 +54,25 @@ function toast(msg) {
   toastTimer = setTimeout(() => {
     el.hidden = true;
   }, 2400);
+}
+
+/** 弹窗是模态的，Tab 不该跑到背后的窗口/桌面。 */
+function trapFocus(e) {
+  const nodes = [
+    ...document.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ].filter((el) => el.getClientRects().length > 0);
+  if (!nodes.length) return;
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
 }
 
 function close() {
@@ -221,32 +240,23 @@ async function place() {
   const y = Math.round((screen.availHeight - h) / 2);
 
   log(`定位 ${w}x${h} @ (${x},${y})`);
-  // 先显示，底图随后补：以前同步等抓屏+PNG 编码，弹窗慢了小半秒
-  await invoke('dlg_fit', { w, h, x, y });
-  log('已显示');
-  paintBackdrop(x, y);
-}
-
-/** 与屏幕对齐的桌面底图，只从弹窗圆角切口里露出来。抓一次缓存住。 */
-async function paintBackdrop(x, y) {
   try {
-    if (!bgUrl) bgUrl = await invoke('glass_snapshot');
-    const img = new Image();
-    img.src = bgUrl;
-    if (!img.complete) await new Promise((res) => (img.onload = img.onerror = res));
-    const dpr = window.devicePixelRatio || 1;
-    const bd = $('#backdrop');
-    bd.style.backgroundImage = `url("${bgUrl}")`;
-    bd.style.backgroundSize = `${img.naturalWidth / dpr}px ${img.naturalHeight / dpr}px`;
-    // 窗口在屏幕上的左上角是 (x,y)，底图要反向偏移才能和桌面一像素对齐
-    bd.style.backgroundPosition = `${-x}px ${-y}px`;
+    await invoke('dlg_fit', { w, h, x, y });
+    log('已显示');
   } catch (e) {
-    // 底图拿不到只影响四角那一点点颜色，不影响表单
-    console.warn('[dlg] 底图不可用', e);
+    console.warn('[dlg] 显示失败', e);
+    toast('弹窗显示失败，请重试');
+    throw e;
   }
 }
 
 async function open(intent) {
+  const seq = Number(intent?.seq) || 0;
+  if (seq && seq <= lastIntentSeq) {
+    log(`忽略重复意图 ${seq}`);
+    return;
+  }
+  if (seq) lastIntentSeq = seq;
   const d = intent?.dialog;
   if (!d || typeof d !== 'object') return;
   log(`收到意图 ${d.type}`);
@@ -276,16 +286,27 @@ async function boot() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') close();
+    else if (e.key === 'Tab') trapFocus(e);
   });
   // 开着的时候控制中心改了圆角/材质也立刻跟上（后端 config:changed 是全局广播）
   listen('config:changed', (e) => applyStyle(e.payload)).catch(() => {});
-  await listen('dlg:intent', (e) => open(e.payload));
+  listen('dlg:intent', (e) => {
+    open(e.payload).catch((err) => {
+      console.warn('[dlg] 打开意图失败', err);
+      toast('弹窗打开失败，请重试');
+    });
+  }).catch((err) => console.warn('[dlg] 订阅意图失败', err));
 
   // 冷启动：窗口还没加载完时意图只存在后端 pending 里，这里补取一次
-  if (b.pending) return open(b.pending);
+  if (b.pending) {
+    await open(b.pending).catch((err) => console.warn('[dlg] 启动意图失败', err));
+    return;
+  }
   try {
     const b2 = await invoke('dlg_boot');
-    if (b2?.pending) await open(b2.pending);
+    if (b2?.pending) {
+      await open(b2.pending).catch((err) => console.warn('[dlg] 补取意图失败', err));
+    }
   } catch {
     /* 没新意图就停着，等下一次 dlg:intent */
   }

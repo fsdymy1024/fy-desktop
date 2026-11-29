@@ -1,22 +1,13 @@
 /* 独立弹窗小窗（dlg）—— 窗口独立绘制，不复用控制中心，也不裁剪窗口形状。
  *
- * 布局只有两层：
- *   #backdrop  与屏幕对齐的桌面底图，铺满整个窗口。DWM 在创建窗口时画死的那条
- *              浅蓝系统标题栏就压在 WebView 内容下面，被这张底图盖住；弹窗圆角
- *              切口里露出来的也是底图，看起来就是桌面本身。
- *   #box       弹窗卡片。尺寸 = 窗口尺寸，四角按全局圆角预设绘制。
+ * 布局只有一层：#box 里的 .dlg 卡片，尺寸 = 窗口尺寸，四角按全局圆角预设绘制。
+ * 侧窗已经用 noRedirectionBitmap + WM_NCCALCSIZE 拿到真正的透明合成，
+ * 圆角切口直接露出桌面；不再铺桌面快照去遮 DWM 标题栏。
  */
 
 html,
 body {
   height: 100%;
-}
-
-#backdrop {
-  position: fixed;
-  inset: 0;
-  background-repeat: no-repeat;
-  background-color: #0b0f18;
 }
 
 #box {
@@ -55,6 +46,8 @@ body {
      支持 corner-shape 的 WebView2 仍会叠加超椭圆形状。 */
   border-radius: var(--dlg-radius, 14px);
   background: linear-gradient(170deg, #2e384a, #181f2c);
+  /* hub.css 的 .dlg 带向下外阴影，正好从底部圆角切口里透出来；这里不用。 */
+  box-shadow: none;
   color: var(--ink);
   font-family: var(--font);
   font-size: 11px;

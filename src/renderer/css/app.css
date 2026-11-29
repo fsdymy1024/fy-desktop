@@ -139,12 +139,11 @@ button {
   border-radius: var(--radius);
   background: var(--fill);
   border: 1px solid var(--stroke);
-  /* 顶亮线已经在 --edge 的第一条里了，这里不能再补一条 inset 高光：
-     两条 insets 会叠成近白的实心亮条（0.30 + 0.55 ≈ 0.69），顶边比其余三边
-     亮将近四倍，而且 inset 的偏移在圆角处会被拉厚，四个角上溢出圆角弧线，
-     看着就像贴着顶边的白方块。暮色 / 石墨材质的 box-shadow 是整条覆盖的，
-     本来就没有这条，玻璃材质跟着它们保持一致即可。 */
-  box-shadow: var(--shadow), var(--edge);
+  /* 只用 --edge 的内描边，不再放外阴影：外阴影会被画在卡片下面，
+     圆角切口里正好露出它向下偏移的那一块，表现为底部两个角的暗边。
+     顶亮线已经在 --edge 的第一条里，也不能再补一条 inset 高光：
+     两条 insets 会叠成近白的实心亮条，并在圆角处溢出成白方块。 */
+  box-shadow: var(--edge);
   /* 组件级材质：每张卡用自己 data-material 里的 --ink。
      color 必须在这里显式解析，否则会继承 body 的颜色（全局材质），
      暮色/石墨卡就会出现深底深字。 */
@@ -2192,7 +2191,7 @@ body[data-material="dusk"] .panel::before,
 
 body[data-material="dusk"] .panel,
 .card[data-material="dusk"] {
-  box-shadow: var(--shadow), var(--edge);
+  box-shadow: var(--edge);
 }
 
 body[data-material="dusk"] .cell {
@@ -2286,7 +2285,7 @@ body[data-material="solid"] .panel,
 .card[data-material="solid"] {
   background: rgba(43, 40, 37, 0.82);
   border-color: rgba(255, 255, 255, 0.1);
-  box-shadow: var(--shadow), var(--edge);
+  box-shadow: var(--edge);
 }
 
 body[data-material="solid"] .panel::before,

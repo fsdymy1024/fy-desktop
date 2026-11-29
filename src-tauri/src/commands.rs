@@ -146,7 +146,11 @@ pub fn open_hub(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     if compact {
-        let intent = serde_json::json!({ "dialog": dialog });
+        // 事件和 pending 兜底可能送到同一份意图，前端按 seq 丢弃重复的那份。
+        static DLG_INTENT_SEQ: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let seq = DLG_INTENT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let intent = serde_json::json!({ "seq": seq, "dialog": dialog });
         if let Ok(mut g) = dlg_pending.0.lock() {
             *g = Some(intent.clone());
         }
@@ -210,12 +214,15 @@ pub fn dlg_config(state: State<'_, AppState>) -> Config {
 ///
 /// 定位 + 显示合成一次主线程任务：少一次 IPC 往返，弹窗出来得更跟手。
 #[tauri::command]
-pub fn dlg_fit(app: AppHandle, w: f64, h: f64, x: f64, y: f64) {
+pub fn dlg_fit(app: AppHandle, w: f64, h: f64, x: f64, y: f64) -> Result<(), String> {
+    if ![w, h, x, y].iter().all(|v| v.is_finite()) {
+        return Err("弹窗坐标或尺寸不是有限数".into());
+    }
     eprintln!("[dlg] 定位 {w:.0}x{h:.0} @ ({x:.0},{y:.0})");
     #[cfg(windows)]
     {
         let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
+        app.run_on_main_thread(move || {
             let Some(win) = handle.get_webview_window("dlg") else {
                 return;
             };
@@ -226,7 +233,8 @@ pub fn dlg_fit(app: AppHandle, w: f64, h: f64, x: f64, y: f64) {
             crate::window::strip_caption(hwnd);
             crate::window::show_and_activate(hwnd);
             let _ = win.set_focus();
-        });
+        })
+        .map_err(|e| e.to_string())?;
     }
     #[cfg(not(windows))]
     if let Some(win) = app.get_webview_window("dlg") {
@@ -235,6 +243,7 @@ pub fn dlg_fit(app: AppHandle, w: f64, h: f64, x: f64, y: f64) {
         let _ = win.show();
         let _ = win.set_focus();
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -825,15 +834,18 @@ pub fn glass_snapshot(app: AppHandle) -> Result<String, String> {
         .ok_or_else(|| "窗口不存在".to_string())?;
     let hwnd = hwnd_of(&win);
 
-    // 控制中心 / 托盘菜单开着时也要从底图里排除，否则玻璃卡会透出它们的影子。
-    // 托盘菜单小窗的「可见」状态不问 tao（它是用 ShowWindow 直接显示的，tao 那边
-    // 一直认为它不可见），只要窗口存在就先排除——对隐藏窗口设这个属性没有副作用。
-    let hub = app
-        .get_webview_window("hub")
-        .filter(|w| w.is_visible().unwrap_or(false))
-        .map(|w| hwnd_of(&w));
-    let pop = app.get_webview_window("traypop").map(|w| hwnd_of(&w));
-    let others: Vec<isize> = hub.iter().chain(pop.iter()).copied().collect();
+    // 所有可能浮在主窗口之上的窗口都要从底图里排除，否则玻璃卡会透出它们的影子。
+    // traypop / dlg 是用 ShowWindow 直接显隐的，tao 那边一直认为它们不可见，
+    // 所以只要窗口存在就排除；hub 用 tao 的可见标志过滤，避免隐藏时也白排一次。
+    let mut others: Vec<isize> = Vec::new();
+    for label in ["hub", "traypop", "dlg"] {
+        if let Some(win) = app.get_webview_window(label) {
+            if label == "hub" && !win.is_visible().unwrap_or(false) {
+                continue;
+            }
+            others.push(hwnd_of(&win));
+        }
+    }
     for h in &others {
         glass::exclude_hwnd(*h);
     }
