@@ -56,7 +56,7 @@ function dumpLayout(S) {
         const r = $('#organizer').getBoundingClientRect();
         return [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)];
       })(),
-      // 收纳格子：必须是正方形、每排最多 7 个。这些数只能量出来，看不准
+      // 收纳格子：必须是正方形、每排 6 个。这些数只能量出来，看不准
       org: (() => {
         const el = $('#organizer');
         const grid = el.querySelector('.shelf:not(.folded) .cells');

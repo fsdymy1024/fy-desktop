@@ -1270,7 +1270,7 @@ body[data-edit="1"] .org-tools,
 
 .cells {
   display: grid;
-  grid-template-columns: repeat(var(--cols, 7), minmax(0, 1fr));
+  grid-template-columns: repeat(var(--cols, 6), minmax(0, 1fr));
   gap: 4px;
 }
 

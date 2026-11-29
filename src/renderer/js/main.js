@@ -6,7 +6,7 @@
  */
 
 import { invoke, invokeRetry, listen, emitTo, unlistenAll } from './bridge.js';
-import { REGISTRY, setShowSeconds, SIZE_LABEL, dimsOf, GAP, launcherSvg } from './widgets.js';
+import { REGISTRY, setShowSeconds, SIZE_LABEL, dimsOf, GAP, MW, launcherSvg } from './widgets.js';
 import { renderOrganizer, groupAtPoint, resetLoose, clearIconCache } from './organizer.js';
 import { clamp } from './util.js';
 
@@ -34,6 +34,11 @@ const S = {
  * 所以无论拖动吸附还是自动补位，卡片缝隙都只可能是 6 或它的整数倍。 */
 const GRID = GAP;
 const SNAP_TOL = 6;
+
+/** 收纳面板宽度 = 两张中号组件并排 + 一条最小缝隙（2 × 210 + 6 = 426）。
+ *  和 config.rs 的 ORG_W 是同一套推导：面板边缘才能和卡片边缘落在同一条线上。
+ *  这里只用来卡住右下角把手的横向拖拽上限。 */
+const ORG_W = 2 * MW + GAP;
 
 /** 点一下就打开 Windows 自带的对应界面。没列出的组件点了不做事。
  *  值是后端 open_system 的白名单键，前端不拼命令行。 */
@@ -922,8 +927,11 @@ function attachPanelChrome(el) {
     // 窗口是按热区裁的：一进拖拽就恢复整窗，否则拉出去的部分当场被裁掉
     updateHit();
     const onMove = (ev) => {
-      // 宽高也落 6px 网格：面板边缘才能和卡片边缘落在同一条线上
-      o.w = onGrid(clamp(origin.w + (ev.clientX - sx) / S.scale, 320, S.design.w - o.x));
+      // 宽高也落 6px 网格：面板边缘才能和卡片边缘落在同一条线上。
+      // 横向最多拉到两张中号 + 一条缝（ORG_W），再宽就超出卡片网格了。
+      o.w = onGrid(
+        clamp(origin.w + (ev.clientX - sx) / S.scale, 320, Math.min(ORG_W, S.design.w - o.x))
+      );
       o.h = onGrid(clamp(origin.h + (ev.clientY - sy) / S.scale, 260, S.design.h - o.y));
       el.style.width = `${o.w}px`;
       el.style.height = `${o.h}px`;

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub const CONFIG_VERSION: u32 = 5;
+pub const CONFIG_VERSION: u32 = 6;
 
 /// 最小吸附网格 / 最小缝隙（设计像素）。和前端 main.js 的 GRID / GAP 是同一套数。
 pub const GRID: f64 = 6.0;
@@ -175,14 +175,13 @@ fn d_launcher_favorites() -> Vec<String> {
     crate::launcher::default_favorites()
 }
 
-/// 收纳面板的宽度。
+/// 收纳面板的宽度（设计像素）：两张中号组件并排 + 一条最小缝隙。
 ///
-/// 格子是正方形、每排 7 个（organizer.js 的 COLS），所以宽度不能随手给：
-/// 7 × 62 + 6 × 4(格子间隙) + 左右各 14(面板内边距) ≈ 486，
-/// 每个格子正好落在 60 出头。给宽了格子会跟着长成大方块，收纳面板就白占地方。
-pub fn org_width_for(design_w: f64) -> f64 {
-    (design_w * 0.38).clamp(430.0, 520.0).round()
-}
+/// 2 × 210 + 6 = 426。和卡片共用同一套网格，面板左右边缘才能和卡片边缘落在
+/// 同一条线上。格子是正方形、每排 6 个（organizer.js 的 COLS）：426 扣掉左右
+/// 内边距、边线与 5 道 4px 间隙，每个格子仍有 62px 见方——和旧版每排 7 个时
+/// 一样大，图标与标签都不用缩小。
+pub const ORG_W: f64 = 2.0 * MW + GRID;
 
 impl Config {
     /// 首次运行的默认布局：左列小组件，右侧收纳面板。
@@ -190,7 +189,7 @@ impl Config {
     pub fn default_for(design_w: f64, design_h: f64) -> Self {
     let _ = design_h;
         let groups = default_groups();
-        let org_w = org_width_for(design_w);
+        let org_w = ORG_W;
         // 0 = 高度跟内容走。面板里 5 个分组通常只占半屏，
         // 固定成整屏高会留下一大片死白。
         let org_h = 0.0;
@@ -301,14 +300,14 @@ pub fn load_or_default(design_w: f64, design_h: f64) -> Config {
     let p = file();
     if let Ok(text) = std::fs::read_to_string(&p) {
         if let Ok(mut cfg) = serde_json::from_str::<Config>(&text) {
-            // v3 → v4：格子改成正方形、每排 7 个。老配置的面板宽度（常见 600）
-            // 会把 7 个格子拉成 78px 的大方块，所以按新算法重算一次宽度，
-            // 右边缘保持不动，视觉上只是左边收窄一条。
-            if cfg.version < 4 {
-                let w = org_width_for(design_w);
+            // v5 → v6：收纳面板收窄到「两张中号 + 一条缝」（426）。旧配置的宽度
+            // （常见 486 / 520）会让 6 个格子摊成大方块，所以按新宽度重算一次；
+            // 右边缘保持不动，视觉上只是左边收窄一条。v3 及更早的 600 宽面板
+            // 也走这一步，不必再单独迁移。
+            if cfg.version < 6 {
                 let right = cfg.organizer.x + cfg.organizer.w;
-                cfg.organizer.w = w;
-                cfg.organizer.x = (right - w).max(0.0);
+                cfg.organizer.w = ORG_W;
+                cfg.organizer.x = (right - ORG_W).max(0.0);
             }
             cfg.version = CONFIG_VERSION;
             return cfg;
@@ -446,7 +445,9 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
     }
 
     let o = &mut cfg.organizer;
-    o.w = clamp_num(o.w, 320.0, dw.max(320.0), org_width_for(dw)).round();
+    // 宽度上限 = 两张中号 + 一条缝：换屏/换缩放后也不会超出这套网格。
+    // 320 是下限，拖角只能把面板收窄，不能撑宽。
+    o.w = clamp_num(o.w, 320.0, ORG_W, ORG_W).round();
     o.h = if o.h > 0.0 {
         clamp_num(o.h, 260.0, dh.max(260.0), 0.0).round()
     } else {
@@ -568,5 +569,21 @@ mod tests {
     fn launcher_only_allows_medium_size() {
         assert_eq!(sizes_for("launcher"), &["m"]);
         assert_eq!(dims("m"), (210.0, 102.0));
+    }
+
+    #[test]
+    fn organizer_width_is_two_medium_plus_gap() {
+        assert_eq!(ORG_W, 2.0 * MW + GRID);
+        assert_eq!((S, MW, GRID, ORG_W), (102.0, 210.0, 6.0, 426.0));
+        assert_eq!(sample().organizer.w, ORG_W, "默认宽度就该是两张中号 + 一条缝");
+    }
+
+    #[test]
+    fn normalize_clamps_organizer_width_to_org_w() {
+        let mut c = sample();
+        c.organizer.w = 999.0;
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.organizer.w, ORG_W);
+        assert!(c.organizer.x + c.organizer.w <= 1920.0);
     }
 }

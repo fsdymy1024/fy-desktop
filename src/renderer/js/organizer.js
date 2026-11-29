@@ -8,8 +8,10 @@
 
 import { esc } from './util.js';
 
-const COLS = 7;
-// 预览条数按「整行铺满」定：13 项 + 「更多」= 14 = 两排（COLS 7）
+// 面板宽度 = 两张中号组件 + 一条缝（426），6 列时格子仍有 62px 见方，
+// 图标 24 / 标签 8px 都不用再缩；7 列会把格子压到 53px，标签几乎只能放 5 个字。
+const COLS = 6;
+// 预览条数按「整行铺满」定：11 项 + 「更多」= 12 = 两排（COLS 6）
 const LOOSE_PREVIEW = COLS * 2 - 1;
 
 const ICON_CACHE = new Map();
