@@ -146,12 +146,10 @@ function restorePosition() {
     y = Math.max(0, Math.min(y, screen.availHeight - Hh));
     if (DPI.LogicalPosition) appWindow.setPosition(new DPI.LogicalPosition(x, y));
 
-    // 只挂一次：紧凑弹窗会反复改窗口尺寸/位置，重复挂会存下一堆中间值
+    // 只挂一次：restorePosition 每次调用都会走到这里，重复挂会存下一堆监听
     if (!posHooked) {
       posHooked = true;
       appWindow.onMoved?.(({ payload }) => {
-        // 紧凑弹窗的位置是算出来的，不该覆盖用户自己拖好的主窗口位置
-        if (compact) return;
         try {
           const d = window.devicePixelRatio || 1;
           localStorage.setItem('fy.hub.pos', JSON.stringify({ x: payload.x / d, y: payload.y / d }));
@@ -165,31 +163,9 @@ function restorePosition() {
   }
 }
 
-/* ------------------------- 只显示弹窗 -------------------------
- *
- * 从桌面上改天气地区 / 建分组时，用户要的只是那个小输入框。
- * 以前是「把控制中心整个弹出来，再在中间浮一个框」，主界面白白占一屏；
- * 这里把主界面（标题栏 + 侧栏 + 内容）藏起来，**窗口尺寸和位置完全不动**，
- * 只在原来的窗口里留下那个弹窗，关掉弹窗窗口跟着隐藏。
- *
- * 刻意不 resize：改窗口大小会带出一阵跳变，弹窗本身也会跟着变尺寸。
- */
-let compact = false;
+/* 桌面卡片上点出来的天气地区 / 新建、重命名分组现在用独立小窗（dialog.html），
+   控制中心不再「跟随弹出」，也不再把自己缩成弹窗形状。这里只留一个位置钩子。 */
 let posHooked = false;
-
-function enterCompact() {
-  if (!appWindow || compact) return;
-  compact = true;
-  document.body.dataset.compact = '1';
-}
-
-/** 退出弹窗形态。hideWindow=false 用于「同一个窗口接着显示主界面」的情况。 */
-function exitCompact(hideWindow = true) {
-  if (!compact) return;
-  compact = false;
-  delete document.body.dataset.compact;
-  if (hideWindow) invoke('hide_hub').catch(() => {});
-}
 
 /* ============================ 渲染 ============================ */
 
@@ -546,17 +522,18 @@ function bindEvents() {
     appWindow?.startDragging?.();
   });
 
-  // 紧凑模式下标题栏被藏起来了，窗口里只剩一个弹窗，所以它的标题行就是抓手。
-  // 拖弹窗 = 拖窗口（弹窗居中于窗口，视觉上跟着鼠标走）。
-  // 主界面里的弹窗不启用：那里拖一下会把整个 900×620 的窗口带跑。
+  // 弹层标题行也是抓手：外观与行为的「修改天气地区」、收纳文件夹的
+  // 「新建 / 重命名分组」都在控制中心窗口里，拖它们等于拖整扇窗口。
+  // 按钮上按下不算，否则右上角的 × 点不动。
   document.addEventListener('mousedown', (e) => {
-    if (!compact || e.button !== 0) return;
-    if (!e.target.closest?.('.dlg-head')) return;
+    if (e.button !== 0 || !e.target.closest?.('.dlg-head')) return;
     if (e.target.closest('button')) return;
     appWindow?.startDragging?.();
   });
 
-  $('#btn-min').onclick = () => appWindow?.minimize?.();
+  // 最小化必须走后端 ShowWindow：走 tao 的 minimize() 会把整份窗口样式重写一遍
+  // （WS_CAPTION 回填），DWM 画的那圈浅蓝底纹就会回来（见 window::show_and_activate）。
+  $('#btn-min').onclick = () => invoke('hub_minimize').catch(() => {});
   $('#btn-close').onclick = () => hideHub();
   $('#btn-quit').onclick = () => invoke('quit_app');
   $('#btn-check').onclick = () => (H.update?.has_update ? installUpdate() : checkUpdate());
@@ -832,10 +809,12 @@ function openDialog(opts) {
         </button>
       </div>
       <div class="dlg-body">${opts.body || ''}</div>
-      <div class="dlg-foot">
+      ${opts.inlineActions
+        ? ''
+        : `<div class="dlg-foot">
         <button class="btn" data-cancel>取消</button>
         ${opts.okText ? `<button class="btn primary ${opts.danger ? 'dlg-danger' : ''}" data-ok>${esc(opts.okText)}</button>` : ''}
-      </div>
+      </div>`}
     </div>`;
 
   const box = layer.querySelector('.dlg');
@@ -845,9 +824,6 @@ function openDialog(opts) {
     layer.innerHTML = '';
     layer.onmousedown = null;
     H.dialog = null;
-    // 紧凑模式下弹窗就是窗口的全部内容，关掉它窗口也该收起来。
-    // 但换弹窗不是关窗：openDialog 传 false 把窗口留住。
-    if (compact && hideWindow) exitCompact();
     opts.onClose?.(v);
   };
   H.dialog = { close };
@@ -963,9 +939,14 @@ function openGroupDialog(mode, g) {
     title: rename ? '重命名分组' : '新建分组',
     desc: rename ? '改的是磁盘上的文件夹名，里面的文件会一起跟着改。' : '分组名就是文件夹名，之后也能再改。',
     body: `
-      <input class="dlg-input" id="grp-name" placeholder="例如：设计素材" value="${esc(g?.name || '')}" maxlength="40" />
+      <div class="dlg-row grp-row">
+        <input class="dlg-input" id="grp-name" placeholder="例如：设计素材" value="${esc(g?.name || '')}" maxlength="40" />
+        <button class="btn" data-cancel>取消</button>
+        <button class="btn primary" data-ok>${rename ? '保存' : '创建'}</button>
+      </div>
       <div class="dlg-err" id="grp-err" hidden></div>`,
-    okText: rename ? '保存' : '创建',
+    // 按钮跟输入框同一行，不再另起一行页脚
+    inlineActions: true,
     onOk: async (box) => {
       const input = box.querySelector('#grp-name');
       const err = box.querySelector('#grp-err');
@@ -1109,21 +1090,17 @@ async function installUpdate() {
 
 function handleIntent(it) {
   if (!it || typeof it !== 'object') return;
-  // 紧凑弹窗还开着时又从托盘喊了主界面：先还原成完整窗口
   const d = it.dialog;
-  if (compact && (!d || typeof d !== 'object')) exitCompact(false);
   if (it.view) setView(it.view);
   if (!d || typeof d !== 'object') return;
+  // 带 compact 的意图由后端转给独立弹窗窗口；这里只处理控制中心自己的弹层
+  if (d.compact) return;
   if (d.type === 'weather') openWeatherDialog();
   else if (d.type === 'groupCreate') openGroupDialog('create');
   else if (d.type === 'groupRename') {
     const g = H.cfg.organizer?.groups?.find((x) => x.id === d.id) || { id: d.id, name: d.name || '' };
     openGroupDialog('rename', g);
-  } else {
-    return;
   }
-  // 桌面点出来的「一次性弹窗」：只要那个小框，不把主界面一起带上来
-  if (d.compact) enterCompact();
 }
 
 let toastTimer = 0;

@@ -124,6 +124,85 @@ pub fn exclude_hwnd(_hwnd: isize) {}
 #[cfg(not(windows))]
 pub fn include_hwnd(_hwnd: isize) {}
 
+/// 玻璃底图的模糊半径，单位是 **1/3 降采样图上的像素**。
+///
+/// 前端原来用 CSS `filter: blur(13 × k)`（k = 设计宽 / 图宽 ≈ 1.5，落到舞台上是
+/// ~19.5px）。现在改成后端预模糊，同样的 sigma 落在图本身，放大后视觉一致。
+/// 详见 `snapshot` 的注释：CSS 那层 blur 会画到卡片矩形之外，是顶边残影的源头。
+#[cfg(windows)]
+const SHOT_SIGMA: f32 = 13.0;
+
+/// 三次盒式模糊，近似 sigma ≈ 半径的高斯。
+///
+/// 为什么不用 `image::imageops::blur`：同一张 1280×720、sigma 13 的图，在 debug
+/// 构建里它要 **9 秒**（每个像素都按 ±3σ 的核卷积），启动时卡这么久无法接受。
+/// 滑动窗口和是每像素 O(1)、与半径无关，六趟下来 debug 也就几十毫秒。
+///
+/// 越界按边缘像素补齐（不是补 0），否则画面四周会暗一圈——尤其屏幕顶边那一条，
+/// 正是这次要修的地方。
+#[cfg(windows)]
+fn box_blur(img: image::RgbaImage, sigma: f32) -> image::RgbaImage {
+    let r = (sigma.round() as i32).max(1);
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w < 3 || h < 3 {
+        return img;
+    }
+    let mut a = img.into_raw();
+    let mut b = vec![0u8; a.len()];
+    for _ in 0..3 {
+        blur_h(&a, &mut b, w, h, r);
+        blur_v(&b, &mut a, w, h, r);
+    }
+    image::RgbaImage::from_raw(w as u32, h as u32, a).expect("模糊前后尺寸不变")
+}
+
+#[cfg(windows)]
+fn blur_h(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: i32) {
+    let div = (2 * r + 1) as u32;
+    let last = w as i32 - 1;
+    for y in 0..h {
+        let row = y * w * 4;
+        for c in 0..3 {
+            let mut sum: u32 = 0;
+            for i in -r..=r {
+                sum += src[row + i.clamp(0, last) as usize * 4 + c] as u32;
+            }
+            for x in 0..w {
+                let px = row + x * 4;
+                dst[px + c] = ((sum + div / 2) / div) as u8;
+                dst[px + 3] = 255;
+                let add = (x as i32 + r + 1).clamp(0, last) as usize;
+                let sub = (x as i32 - r).clamp(0, last) as usize;
+                sum = sum + src[row + add * 4 + c] as u32 - src[row + sub * 4 + c] as u32;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn blur_v(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: i32) {
+    let div = (2 * r + 1) as u32;
+    let last = h as i32 - 1;
+    let stride = w * 4;
+    for x in 0..w {
+        let col = x * 4;
+        for c in 0..3 {
+            let mut sum: u32 = 0;
+            for i in -r..=r {
+                sum += src[i.clamp(0, last) as usize * stride + col + c] as u32;
+            }
+            for y in 0..h {
+                let px = y * stride + col;
+                dst[px + c] = ((sum + div / 2) / div) as u8;
+                dst[px + 3] = 255;
+                let add = (y as i32 + r + 1).clamp(0, last) as usize;
+                let sub = (y as i32 - r).clamp(0, last) as usize;
+                sum = sum + src[add * stride + col + c] as u32 - src[sub * stride + col + c] as u32;
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 fn grab_screen(scale_down: u32, sigma: f32, raw: bool) -> Result<Vec<u8>, String> {
     use windows::Win32::Graphics::Gdi::{
@@ -212,10 +291,8 @@ fn grab_screen(scale_down: u32, sigma: f32, raw: bool) -> Result<Vec<u8>, String
             image::imageops::FilterType::Triangle,
         );
         // 降采样后再模糊：4K 上一步到位会慢好几倍，视觉结果几乎一样。
-        // sigma = 0 表示不在这里模糊 —— 模糊交给前端的 CSS filter，
-        // 这样「模糊强度」变成可调参数，改它不需要重新抓整屏。
         let out = if sigma > 0.0 {
-            image::imageops::blur(&small, sigma)
+            box_blur(small, sigma)
         } else {
             small
         };
@@ -234,15 +311,23 @@ fn grab_screen(scale_down: u32, sigma: f32, raw: bool) -> Result<Vec<u8>, String
 /// 可见，什么都不用切。`include_window = false` 才是给玻璃底图用的：
 /// 瞬时排除自己 → BitBlt → 立刻还原，等合成帧而不是盲等。
 ///
-/// 只出 1/3 降采样、**未模糊**的原图：模糊由前端 CSS `filter: blur()` 完成。
-/// 这样模糊半径是一个 CSS 变量，调它不产生任何抓屏成本；也意味着底图 PNG
-/// 的熵比模糊版高、体积更大，这是这一层取舍的代价。
+/// 出 1/3 降采样、**已经模糊过**的图（`SHOT_SIGMA`）。
+///
+/// 模糊为什么在后端做：前端原来用 CSS `filter: blur()`，那一层会自己开一个
+/// 合成层，而且为了取到边界外的像素要往外扩一圈（`inset: -模糊半径`）——
+/// 也就是**画到了卡片矩形外面**。卡片被挪走时 Chromium 只按卡片矩形重画，
+/// 外扩出去的那 20px 没人管，就留在原地成了「组件顶边那条白条」（只在窗口
+/// 区域重新盖住屏幕顶边时才露出来）。放在这里模糊，前端就只是贴一张图，
+/// 没有任何超出卡片范围的东西，也就不可能有残影。
+///
+/// 等价性：图是 1/3 降采样（放大 k = 设计宽 / 图宽 倍铺到舞台上），
+/// 在图上一个 sigma 13 的模糊，放大后正好等于原来 CSS 里 `13 × k` 的半径。
 #[cfg(windows)]
 pub fn snapshot(hwnd: isize, include_window: bool) -> Result<String, String> {
     if !include_window {
         exclude_for_grab(hwnd);
     }
-    let result = grab_screen(3, 0.0, false);
+    let result = grab_screen(3, SHOT_SIGMA, false);
     if !include_window {
         include_back(hwnd);
     }
@@ -364,3 +449,35 @@ pub fn hide_other_windows() -> Vec<(isize, bool)> {
 
 #[cfg(not(windows))]
 pub fn restore_windows(_list: &[(isize, bool)]) {}
+
+
+#[cfg(test)]
+mod blur_tests {
+    use super::box_blur;
+
+    #[test]
+    fn keeps_uniform_images_uniform() {
+        // 越界按边缘像素补齐：否则画面四周（尤其屏幕顶边那一条）会暗一圈
+        let img = image::RgbaImage::from_pixel(96, 64, image::Rgba([120, 90, 60, 255]));
+        let out = box_blur(img, 13.0);
+        assert!(out.pixels().all(|p| p.0 == [120, 90, 60, 255]));
+    }
+
+    #[test]
+    fn spreads_a_block_symmetrically() {
+        let mut img = image::RgbaImage::from_pixel(81, 81, image::Rgba([0, 0, 0, 255]));
+        for y in 36..45 {
+            for x in 36..45 {
+                img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let out = box_blur(img, 4.0);
+        let at = |x: u32, y: u32| out.get_pixel(x, y).0[0];
+        assert!(at(40, 40) > 0, "中心该被摊开一点");
+        assert_eq!(at(30, 40), at(50, 40), "左右对称");
+        assert_eq!(at(40, 30), at(40, 50), "上下对称");
+        assert_eq!(at(30, 40), at(40, 30), "横竖两个方向核一样");
+        assert_eq!(out.get_pixel(0, 0).0[3], 255, "alpha 不能被抹掉");
+    }
+
+}

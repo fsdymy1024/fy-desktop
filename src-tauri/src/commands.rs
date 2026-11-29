@@ -3,7 +3,7 @@
 use crate::config::Config;
 use crate::consts::{CORNERS, MATERIALS};
 use crate::desktop::{self, glass, icons, DesktopView};
-use crate::state::{AppState, HubPending};
+use crate::state::{AppState, DlgPending, HubPending};
 use crate::weather::{self, Weather};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -25,6 +25,9 @@ pub struct Boot {
     pub shot: bool,
     /// 调试：启动后自动打开某个弹层（FY_UI=place|group），配合截图核对用
     pub uitest: String,
+    /// 窗口顶边被挪到屏幕外的物理像素数（见 window::TOP_CUT）。
+    /// 渲染层要把 #stage 下移同样的距离、设计画布按屏幕算，卡片才不动。
+    pub cut: i32,
 }
 
 #[tauri::command]
@@ -46,6 +49,7 @@ pub fn boot(state: State<'_, AppState>) -> Boot {
         launcher_entries: crate::launcher::entries(),
         shot: std::env::var("FY_SHOT").is_ok(),
         uitest: std::env::var("FY_UI").unwrap_or_default(),
+        cut: crate::window::top_cut(),
     }
 }
 
@@ -88,22 +92,68 @@ pub fn hub_boot(state: State<'_, AppState>, pending: State<'_, HubPending>) -> H
 /// 运行时再建第二套 WebView2 会拿到一个不绘制内容的空白窗口（这台机器上实测），
 /// 而两套窗口的 additionalBrowserArgs 不一致又会直接创建失败。
 pub fn show_hub(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("hub") {
+    show_label(app, "hub");
+}
+
+/// 显示并聚焦一扇侧窗。
+///
+/// 绕开 tao 的 show()：tao 0.37.2 的 `to_window_styles()` 对所有非 CHILD 窗口都
+/// 无条件写回 `WS_CAPTION`（window_state.rs:241），`decorations:false` 只摘掉了
+/// `WS_THICKFRAME`。而 `set_visible()` 会在 `ShowWindow` 之前把整份样式重写一遍，
+/// 标题栏样式来回跳只会让 DWM 反复重算、闪烁。这里统一用 Win32 显示/激活，
+/// 并挪到窗口所属的主线程上（托盘回调已在主线程，二次启动信号和 IPC 则不是）。
+///
+/// 注意：这并不能消掉 DWM 在创建窗口时画死的那条浅蓝系统标题栏（截图实测，
+/// 显示前样式已是 WS_POPUP 仍然在）。侧窗要么让内容盖住它，要么像主窗口那样
+/// 把它挪出屏幕；不能靠改样式 or DWM  attributes 解决。
+fn show_label(app: &AppHandle, label: &'static str) {
+    eprintln!("[window] 显示 {label}");
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(w) = handle.get_webview_window(label) else {
+                return;
+            };
+            let hwnd = hwnd_of(&w);
+            crate::window::strip_caption(hwnd);
+            crate::window::show_and_activate(hwnd);
+            // tao 的 set_focus 只做前台激活、不碰样式；WebView 子窗口的焦点还要它给。
+            let _ = w.set_focus();
+        });
+    }
+    #[cfg(not(windows))]
+    if let Some(w) = app.get_webview_window(label) {
         let _ = w.show();
-        let _ = w.unminimize();
         let _ = w.set_focus();
     }
 }
 
-/// 打开控制中心，可指定页面与要弹出的框。
+/// 打开控制中心；桌面卡片点出来的那三个框走独立弹窗窗口，控制中心全程不出现。
+///
 /// 事件用于「窗口已加载」的常规路径，pending 用于「窗口还没加载完」的冷启动。
 #[tauri::command]
 pub fn open_hub(
     app: AppHandle,
     pending: State<'_, HubPending>,
+    dlg_pending: State<'_, DlgPending>,
     view: Option<String>,
     dialog: Option<serde_json::Value>,
 ) {
+    let compact = dialog
+        .as_ref()
+        .and_then(|d| d.get("compact"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if compact {
+        let intent = serde_json::json!({ "dialog": dialog });
+        if let Ok(mut g) = dlg_pending.0.lock() {
+            *g = Some(intent.clone());
+        }
+        eprintln!("[dlg] 转发意图 {}", intent);
+        let _ = app.emit_to("dlg", "dlg:intent", &intent);
+        return;
+    }
     let intent = serde_json::json!({ "view": view, "dialog": dialog });
     if let Ok(mut g) = pending.0.lock() {
         *g = Some(intent.clone());
@@ -122,6 +172,82 @@ pub fn open_hub_intent(app: &AppHandle, intent: serde_json::Value) {
     show_hub(app);
 }
 
+/* ------------------------- 独立弹窗窗口（dlg） -------------------------
+ * 桌面上的天气地区 / 新建分组 / 重命名分组用的小窗口。
+ * 不复用控制中心、不裁剪窗口形状：窗口尺寸就是弹窗卡片本身，卡片不透明地铺满，
+ * DWM 那条约 30px 的系统标题栏被卡片盖在下面；卡片四角按全局圆角预设绘制，
+ * 角上透出来的是与屏幕对齐的桌面底图（页面自己贴），所以直角 / 圆角 / 超椭圆
+ * 五种预设都按 CSS 走，不依赖任何 Win32 区域裁剪。
+ */
+
+/// 独立弹窗的启动数据。配置里带着圆角预设与分组 / 天气，页面据此画表单。
+#[derive(Serialize)]
+pub struct DlgBoot {
+    pub config: Config,
+    pub version: String,
+    pub pending: Option<serde_json::Value>,
+}
+
+#[tauri::command]
+pub fn dlg_boot(state: State<'_, AppState>, pending: State<'_, DlgPending>) -> DlgBoot {
+    let cfg = state.config();
+    let pending = pending.0.lock().ok().and_then(|mut g| g.take());
+    eprintln!("[dlg] boot pending={}", pending.is_some());
+    DlgBoot {
+        config: cfg,
+        version: env!("CARGO_PKG_VERSION").into(),
+        pending,
+    }
+}
+
+/// 当前配置。弹窗每次打开都重新取一次，圆角 / 材质跟着控制中心即时生效。
+#[tauri::command]
+pub fn dlg_config(state: State<'_, AppState>) -> Config {
+    state.config()
+}
+
+/// 页面量好卡片尺寸后把窗口挪到位并显示。CSS 逻辑像素，由页面算居中。
+///
+/// 定位 + 显示合成一次主线程任务：少一次 IPC 往返，弹窗出来得更跟手。
+#[tauri::command]
+pub fn dlg_fit(app: AppHandle, w: f64, h: f64, x: f64, y: f64) {
+    eprintln!("[dlg] 定位 {w:.0}x{h:.0} @ ({x:.0},{y:.0})");
+    #[cfg(windows)]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(win) = handle.get_webview_window("dlg") else {
+                return;
+            };
+            use tauri::{LogicalPosition, LogicalSize};
+            let _ = win.set_size(LogicalSize::new(w.max(80.0), h.max(80.0)));
+            let _ = win.set_position(LogicalPosition::new(x, y));
+            let hwnd = hwnd_of(&win);
+            crate::window::strip_caption(hwnd);
+            crate::window::show_and_activate(hwnd);
+            let _ = win.set_focus();
+        });
+    }
+    #[cfg(not(windows))]
+    if let Some(win) = app.get_webview_window("dlg") {
+        let _ = win.set_size(tauri::LogicalSize::new(w.max(80.0), h.max(80.0)));
+        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
+pub fn dlg_hide(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("dlg") {
+        #[cfg(windows)]
+        crate::window::hide_window(hwnd_of(&w));
+        #[cfg(not(windows))]
+        let _ = w.hide();
+    }
+}
+
+
 /// 控制中心的日志出口。WebView2 的 console 不会进终端，自检时靠它确认脚本跑到哪一步。
 #[tauri::command]
 pub fn hub_log(msg: String) {
@@ -131,7 +257,27 @@ pub fn hub_log(msg: String) {
 #[tauri::command]
 pub fn hide_hub(app: AppHandle) {
     if let Some(w) = app.get_webview_window("hub") {
+        // 和托盘菜单一样用 Win32 藏：tao 的 hide() 会顺手把整份样式重写一遍
+        // （`WS_CAPTION` 回填 + SWP_FRAMECHANGED），下次显示又得重新摘，见 window::show_and_activate。
+        #[cfg(windows)]
+        crate::window::hide_window(hwnd_of(&w));
+        #[cfg(not(windows))]
         let _ = w.hide();
+    }
+}
+
+/// 控制中心标题栏上的最小化按钮。
+///
+/// 不走 `appWindow.minimize()`：tao 的 `set_minimized` 同样会重写样式（`WS_CAPTION`
+/// 回填），而且它把 MINIMIZED 标志记在内部状态里，之后 `SW_RESTORE` 还原时那套
+/// 标志和真实状态就对不上了。这里只做 `ShowWindow(SW_MINIMIZE)`。
+#[tauri::command]
+pub fn hub_minimize(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("hub") {
+        #[cfg(windows)]
+        crate::window::minimize_window(hwnd_of(&w));
+        #[cfg(not(windows))]
+        let _ = w.minimize();
     }
 }
 
@@ -159,10 +305,10 @@ pub fn toggle_hub(app: &AppHandle) {
         return;
     }
     if let Some(w) = app.get_webview_window("hub") {
-        let visible = w.is_visible().unwrap_or(false);
-        let focused = w.is_focused().unwrap_or(false);
-        if visible && focused {
-            let _ = w.hide();
+        // 可见性 / 前台都以 Win32 为准：窗口是用 ShowWindow 显示的，tao 内部标志一直是「不可见」
+        let hwnd = hwnd_of(&w);
+        if crate::window::is_visible(hwnd) && crate::window::is_foreground(hwnd) {
+            hide_hub(app.clone());
         } else {
             show_hub(app);
         }
@@ -561,6 +707,9 @@ pub fn set_note(state: State<'_, AppState>, id: String, text: String) {
     crate::config::save(&c);
 }
 
+/// 前端上报热区。`drag` 表示这次 `force` 是一次性拖拽（不是编辑态）：
+/// 拖拽靠前端 pointerup 复位，事件丢了窗口会一直整屏接管鼠标（桌面看着卡死），
+/// 后端据此做超时回落。
 #[tauri::command]
 pub fn set_hit_regions(
     app: AppHandle,
@@ -568,18 +717,27 @@ pub fn set_hit_regions(
     rects: Vec<[f64; 4]>,
     paint: Option<Vec<[f64; 4]>>,
     force: bool,
+    drag: Option<bool>,
 ) {
-    crate::window::set_regions(&state, rects, paint.unwrap_or_default(), force);
+    crate::window::set_regions(
+        &state,
+        rects,
+        paint.unwrap_or_default(),
+        force,
+        drag.unwrap_or(false),
+    );
     // 热区变了，窗口形状跟着变：空白处不属于我们，DWM 才能把视频放回叠加层
     crate::window::apply_window_region(&app, &state);
 }
 
-/// 托盘菜单打开/关闭时由前端上报菜单矩形（物理像素）。
+/// 主窗口内的浮层菜单（卡片右键菜单、系统入口浮层）上报自己的矩形。
+/// 坐标是窗口内物理像素（getBoundingClientRect × dpr），和托盘菜单的屏幕坐标区分开。
 /// 传 null 表示菜单已收起，后台不再监听全局左键。
 #[tauri::command]
 pub fn set_menu_rect(state: State<'_, AppState>, rect: Option<[f64; 4]>) {
     let mut h = crate::state::lock(&state.hit);
     h.menu = rect;
+    h.menu_screen = false;
     h.menu_armed = false;
     h.last_down = false;
 }
@@ -618,6 +776,9 @@ pub fn traypop_show(
     {
         let mut hs = crate::state::lock(&state.hit);
         hs.menu = rect;
+        // traymenu.js 传的是屏幕物理像素（独立小窗自己的 x/y + 菜单尺寸），
+        // 不能拿主窗口原点换算；主窗口被 TOP_CUT 挪走后两者差一个原点。
+        hs.menu_screen = true;
         hs.menu_armed = false;
         hs.last_down = false;
     }
@@ -651,7 +812,9 @@ pub fn traypop_hide(app: AppHandle, state: State<'_, AppState>) {
         // 而这个窗口是 show_no_activate 显示的，tao 认为它一直不可见（见 window.rs）。
         crate::window::hide_window(hwnd_of(&win));
     }
-    crate::state::lock(&state.hit).menu = None;
+    let mut h = crate::state::lock(&state.hit);
+    h.menu = None;
+    h.menu_screen = false;
 }
 
 /// 抓一张不含本窗口的桌面底图，给前端做毛玻璃背景
@@ -790,9 +953,13 @@ pub fn set_corners(app: AppHandle, state: State<'_, AppState>, corners: String) 
 
 #[tauri::command]
 pub fn quit_app(app: AppHandle) {
-    // 先通知后台线程收工、放掉单实例互斥体，再退出
+    eprintln!("[quit] 收到退出命令 pid={}", std::process::id());
+    // 先通知后台线程收工、放掉单实例互斥体
     crate::begin_shutdown();
-    app.exit(0);
+    // app.exit() 只是往事件循环发 RequestExit；这条消息在这台机器上会丢
+    // （托盘点退出没反应）。这里清理完直接结束进程，保证「退出」一定生效。
+    app.cleanup_before_exit();
+    std::process::exit(0);
 }
 
 /* ------------------------------- 更新 ------------------------------- */

@@ -146,7 +146,14 @@ async function show(rect) {
   box.style.left = `${PAD}px`;
   box.style.top = `${PAD}px`;
 
-  // 先量尺寸再摆窗口：窗口此刻还是隐藏的，但 WebView 已经完成布局，量得到。
+  // 先等字体就绪再量尺寸：MiSans 之类首次加载会把按钮撑高，量早了最后一项
+  // 「退出 fy-desktop」会被窗口底边裁掉，点上去落在窗口外，看起来就是「退出没反应」。
+  try {
+    await document.fonts.ready;
+  } catch {
+    /* 没有 FontFaceSet 就直接量 */
+  }
+  // 窗口此刻还是隐藏的，但 WebView 已经完成布局，量得到。
   // 万一量到 0（窗口还没真正呈现过），退回上一次的尺寸；连上一次也没有就用一个
   // 足够大的保底值——宁可留白多一点，也不能把菜单裁掉。
   const mw = box.offsetWidth || lastSize?.[0] || 200;
@@ -156,28 +163,56 @@ async function show(rect) {
 
   const d = dpr();
   const pad = Math.round(PAD * d);
+  // 底部多留 12px：字体度量/圆角投影的细微变化也不至于把最后一个菜单项裁掉。
+  // 窗口高度和点击判定必须用同一个 menuH——以前只放大了窗口、guard 还是旧高度，
+  // 「退出」那一行落在 guard 外，按下时菜单先被 menu:outside 收掉，click 永远到不了按钮。
+  const menuH = mh + 12;
   // 窗口比菜单大一圈（四周留 PAD 给投影），所以窗口位置要往回退一个 PAD，
   // 菜单盒才会正好落在算出来的 at 上。
   const x = Math.round((at.x - PAD) * d);
   const y = Math.round((at.y - PAD) * d);
   // 菜单真实占据的屏幕矩形，交给后端做「点在菜单外面就收起」的判定
-  const guard = [x + pad, y + pad, x + pad + Math.round(mw * d), y + pad + Math.round(mh * d)];
+  const guard = [
+    x + pad,
+    y + pad,
+    x + pad + Math.round(mw * d),
+    y + pad + Math.round(menuH * d)
+  ];
 
   await invoke('traypop_show', {
     x,
     y,
     w: Math.round((mw + PAD * 2) * d),
-    h: Math.round((mh + PAD * 2) * d),
+    h: Math.round((menuH + PAD * 2) * d),
     rect: guard
   }).catch((err) => console.error('[tray] 显示菜单失败', err));
 }
 
 // ---- 交互 ----
 
-host.addEventListener('click', (e) => {
+host.addEventListener('click', async (e) => {
   const btn = e.target.closest('.tm-item');
   if (!btn || !box) return;
   const act = btn.dataset.act;
+  // WebView 的 console 不进终端，借后端日志确认点击真的到前端了。
+  // 退出分支必须 await：后端退出是 process::exit，没送到的 IPC 会随进程一起丢。
+  const log = (msg) => invoke('hub_log', { msg: `[tray] ${msg}` }).catch(() => {});
+  if (act === 'quit') {
+    await log('点击 quit');
+    // 不再先 hide()：退出时菜单会随进程一起消失，先藏小窗反而让 IPC 和退出抢顺序。
+    // 两条路一起走：小窗直接调命令，同时让主窗口兜底执行（它的退出按钮已验证可用）。
+    emitTo('main', 'tray:act', 'quit').catch((err) =>
+      log(`转发主窗口失败：${err?.message || err}`)
+    );
+    try {
+      await invoke('quit_app');
+      await log('quit_app 已调用');
+    } catch (err) {
+      await log(`quit_app 失败：${err?.message || err}`);
+    }
+    return;
+  }
+  log(`点击 ${act}`);
   // 勾选项不关菜单（和原生勾选菜单一致），等主窗口把真实状态推回来再更新勾
   if (act === 'autostart' || act === 'seconds') {
     emitTo('main', 'tray:act', act).catch(() => {});

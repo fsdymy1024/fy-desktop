@@ -12,14 +12,64 @@ use crate::state::AppState;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 #[cfg(windows)]
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ, RGN_OR,
+    CombineRgn, CreateRectRgn, DeleteObject, RedrawWindow, SetWindowRgn, HGDIOBJ, RDW_ALLCHILDREN,
+    RDW_INVALIDATE, RDW_UPDATENOW, RGN_OR,
 };
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
+
+/// 窗口顶部要让给系统标题栏的高度（物理像素）。
+///
+/// **卡片顶边那条浅色横杠，就是 DWM 给这扇窗画的标题栏**，实测（2026-11-29 23:23
+/// 的原生像素截图，`FY_REGION_OFF=1` 让窗口铺满后整条带子就整条露出来了）：
+/// 窗口顶部 23px 是 Mica 浅蓝 `(154,181,210)`，左上角还写着窗口标题 "fy-desktop"，
+/// 高度正好等于 `SM_CYCAPTION`(23)；卡片顶边线只有 `(90,105,129)`，圆角切口里
+/// 却被填成 `(197,215,235)` —— 带子在卡片之下、窗口之上，只有圆角切开的那一小块
+/// 能看见。窗口裁成组件矩形之后，它只在卡片顶边的两个圆角处露出一点，
+/// 看起来就是「圆角处渗出来的白条」。
+///
+/// 为什么关不掉：`WS_CAPTION` 摘了（风格实测 0x94000000 = POPUP|VISIBLE|CLIPSIBLINGS）、
+/// `DWMWA_NCRENDERING_POLICY=DISABLED`、`DwmExtendFrameIntoClientArea(0,0,0,0)`、
+/// `DWMWA_SYSTEMBACKDROP_TYPE=NONE`、`DWMWA_BORDER_COLOR=NONE` 全部返回 Ok，
+/// 也都用 `SWP_FRAMECHANGED` 重算了框，带子**照样在**（DWM 在窗口创建时按带标题栏
+/// 的样子建过一帧，之后不再重建）。
+///
+/// 既然杀不掉，就把它挪出屏幕：窗口整体上移 TOP_CUT，渲染层再同步下移 TOP_CUT
+/// （`#stage` 的 translate + 设计画布高度），卡片在屏幕上的位置一个像素都不动，
+/// 而那条标题栏落在屏幕顶边之外。`FY_NOCUT=1` 可以关掉这一档做对照。
+///
+/// **和分辨率 / 缩放的关系**：这里用的是物理像素，而系统标题栏在放大显示时
+/// 会跟着 DPI 长高（`SM_CYCAPTION` 按 `MulDiv(23, dpi, 96)` 缩放：100% → 23，
+/// 125% → 29，150% → 35，200% → 46）。所以不能写死 26，否则在 150% 缩放的机器
+/// 上带子还会剩 9px 露在屏幕顶边。真实值由 `measure_cut` 按主屏缩放算出来，
+/// 再留 4px 余量。多切一点是安全的：多出来的那段在屏幕外，也不在窗口区域里。
+pub const TOP_CUT_MIN: i32 = 26;
+
+/// 系统标题栏在当前主屏缩放下的高度（物理像素），`SM_CYCAPTION` 在 96dpi 是 23。
+/// 和系统一样按 DPI 等比换算，不额外依赖 `Win32_UI_HiDpi` 特性里的
+/// `GetSystemMetricsForDpi`（为了这一个数让整个 windows crate 多编一遍不值）。
+fn caption_height(win: &WebviewWindow) -> i32 {
+    let scale = win
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor())
+        .or_else(|| win.scale_factor().ok())
+        .unwrap_or(1.0);
+    (23.0 * scale).ceil() as i32
+}
+
+/// 实际要上移多少（`FY_NOCUT=1` 时给 0，用于对照实验），由 `fill_screen` 算好存下。
+static TOP_CUT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(TOP_CUT_MIN);
+
+/// 已经定下来的上移量（`boot` 命令和设计画布计算都读这个，保证三处一致）。
+pub fn top_cut() -> i32 {
+    TOP_CUT.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// 铺满整个屏幕（含任务栏区域）。坐标与抓屏底图完全对齐，
 /// 毛玻璃才能一像素不差地贴到桌面内容上。
@@ -32,34 +82,118 @@ pub fn fill_screen(win: &WebviewWindow) -> tauri::Result<()> {
     };
     let pos = monitor.position();
     let size = monitor.size();
-    win.set_position(PhysicalPosition::new(pos.x, pos.y))?;
-    win.set_size(PhysicalSize::new(size.width, size.height))?;
+    // 顶边挪到屏幕外 cut 个像素，窗口相应长高 cut —— 底部仍然铺满。
+    // 渲染层会把内容整体下移同样的距离（见 main.js 的 layoutStage / applyScale），
+    // 所以卡片在屏幕上的位置不变。cut 按主屏缩放算，别的分辨率/DPI 也成立。
+    let cut = if std::env::var_os("FY_NOCUT").is_some() {
+        0
+    } else {
+        (caption_height(win) + 4).max(TOP_CUT_MIN)
+    };
+    TOP_CUT.store(cut, std::sync::atomic::Ordering::Relaxed);
+    win.set_position(PhysicalPosition::new(pos.x, pos.y - cut))?;
+    win.set_size(PhysicalSize::new(
+        size.width,
+        (size.height as i32 + cut).max(0) as u32,
+    ))?;
     Ok(())
 }
 
 pub fn spawn_hit_guard(app: AppHandle) {
     std::thread::spawn(move || {
+        // 主窗口句柄只解析一次：这个线程每 30ms 转一圈，没必要每次都查一遍窗口表。
+        #[cfg(windows)]
+        let main_hwnd = app
+            .get_webview_window("main")
+            .map(|w| crate::commands::hwnd_of(&w));
+        // 控制中心 / 托盘菜单同样会被 tao 把 WS_CAPTION 加回来（每次 show / 激活都会
+        // 按 window_state 重算一遍样式）。它们一有标题栏，DWM 就画 30px 标题栏 +
+        // 四周 7px 边框，偏偏这两扇窗的内容是透明/圆角的，那圈白底就露出来了。
+        #[cfg(windows)]
+        let side_hwnds: Vec<(&'static str, isize)> = ["hub", "traypop"]
+            .into_iter()
+            .filter_map(|l| {
+                app.get_webview_window(l)
+                    .map(|w| (l, crate::commands::hwnd_of(&w)))
+            })
+            .collect();
+        #[cfg(windows)]
+        let mut was_drag = false;
+
         loop {
             std::thread::sleep(std::time::Duration::from_millis(30));
             if crate::is_shutting_down() {
                 return;
             }
 
+            // 标题栏自愈：卡片顶边那条浅色横杠就是窗口标题栏从区域顶边露出来的
+            // （高度正好是系统标题栏的 22~23px，颜色是 Mica 底 + 壁纸透过来的浅色）。
+            // 启动时摘过一次，但窗口被激活 / 系统重算非客户区之后还会被加回来，
+            // 表现就是「点一下组件顶边、或者拖一下，顶上浮出一条白条，然后一直留着」。
+            // 这里每圈只做一次 GetWindowLongPtr 比对；真的回来了才去动窗口。
+            #[cfg(windows)]
+            if let Some(hwnd) = main_hwnd {
+                if caption_back(hwnd) {
+                    crate::desktop::log_launch("[window] 标题栏被系统加回来了，重新摘一次");
+                    strip_caption(hwnd);
+                }
+            }
+
+            // 侧窗（控制中心 / 托盘菜单）同理。一圈只是两次 GetWindowLongPtr，
+            // 真的被加回来时才动窗口。
+            #[cfg(windows)]
+            for (label, hwnd) in &side_hwnds {
+                if caption_back(*hwnd) {
+                    crate::desktop::log_launch(&format!(
+                        "[window] {label} 标题栏被系统加回来了，重新摘一次"
+                    ));
+                    strip_caption(*hwnd);
+                    strip_dwm_frame(*hwnd, false);
+                }
+            }
+
             let state = app.state::<AppState>();
 
+            // 拖拽真正开始的那一下量一遍矩形：白条基本都是在拖动时才被看见的，
+            // 这一刻的几何最有参考价值（去重后一次拖拽最多写一行）。
             #[cfg(windows)]
-            let cursor = {
+            if let Some(hwnd) = main_hwnd {
+                let dragging = crate::state::lock(&state.hit).drag;
+                if dragging && !was_drag {
+                    dump_frames(hwnd, "拖拽开始");
+                }
+                was_drag = dragging;
+            }
+
+            // 菜单有两种坐标系：主窗口里的卡片菜单按 getBoundingClientRect 上报（窗口内），
+            // 托盘菜单住在独立小窗里、上报屏幕坐标。主窗口被 TOP_CUT 挪出屏幕后原点不再是 0，
+            // 两种光标都要留着，按 HitState::menu_screen 选一种去比。
+            #[cfg(windows)]
+            let cursors = {
                 let mut pt = POINT::default();
                 if unsafe { GetCursorPos(&mut pt) }.is_err() {
                     None
                 } else {
-                    Some((pt.x as f64, pt.y as f64))
+                    let sx = pt.x as f64;
+                    let sy = pt.y as f64;
+                    let mut ox = 0;
+                    let mut oy = 0;
+                    if let Some(hwnd) = main_hwnd {
+                        let mut r = RECT::default();
+                        if unsafe { GetWindowRect(HWND(hwnd as *mut _), &mut r) }.is_ok() {
+                            ox = r.left;
+                            oy = r.top;
+                        }
+                    }
+                    Some(((sx, sy), (sx - ox as f64, sy - oy as f64)))
                 }
             };
             #[cfg(not(windows))]
-            let cursor: Option<(f64, f64)> = None;
+            let cursors: Option<((f64, f64), (f64, f64))> = None;
 
             let mut menu_outside = false;
+            #[cfg(windows)]
+            let mut drag_stuck = false;
             {
                 let mut h = crate::state::lock(&state.hit);
                 // 自绘菜单（卡片右键菜单 / 托盘菜单）开着时盯全局按键：点在菜单外就通知前端收起。
@@ -67,7 +201,7 @@ pub fn spawn_hit_guard(app: AppHandle) {
                 // 左右键都算：右键点菜单外面那一刻，桌面自己的右键菜单会同时弹出来，
                 // 我们的菜单得让位（与 Windows 上其它软件的菜单行为一致）。
                 #[cfg(windows)]
-                if let Some((x, y)) = cursor {
+                if let Some((screen, local)) = cursors {
                     use windows::Win32::UI::Input::KeyboardAndMouse::{
                         GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
                     };
@@ -75,6 +209,7 @@ pub fn spawn_hit_guard(app: AppHandle) {
                     let rb = (unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) } as u16 & 0x8000) != 0;
                     let down = lb || rb;
                     if let Some(rect) = h.menu {
+                        let (x, y) = if h.menu_screen { screen } else { local };
                         let outside =
                             !(x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3]);
                         if !h.menu_armed {
@@ -88,7 +223,33 @@ pub fn spawn_hit_guard(app: AppHandle) {
                         }
                     }
                     h.last_down = down;
+
+                    // 拖拽兜底：pointerup 可能在窗口外（副屏、任务栏）松手时收不到，
+                    // force 就会一直卡在整屏——窗口把整个桌面的点击都吃掉，看起来
+                    // 就是「桌面卡死」。左键已经抬起 1.5 秒还没收到复位，就自己裁回去。
+                    if h.drag {
+                        if down {
+                            h.drag_released = None;
+                        } else {
+                            let since =
+                                *h.drag_released.get_or_insert_with(std::time::Instant::now);
+                            if since.elapsed() > std::time::Duration::from_millis(1500) {
+                                h.force = false;
+                                h.drag = false;
+                                h.drag_released = None;
+                                drag_stuck = true;
+                            }
+                        }
+                    } else {
+                        h.drag_released = None;
+                    }
                 }
+            }
+
+            #[cfg(windows)]
+            if drag_stuck {
+                apply_window_region(&app, &state);
+                crate::desktop::log_launch("[window] 拖拽 1.5s 未复位热区，已自动裁回组件区域");
             }
 
             if menu_outside {
@@ -130,6 +291,174 @@ pub fn hide_window(hwnd: isize) {
 
 #[cfg(not(windows))]
 pub fn hide_window(_hwnd: isize) {}
+
+/// 显示并激活窗口 —— 全程 Win32，**不经过 tao**。
+///
+/// 为什么不能直接用 `window.show()`：tao 的 `set_visible` 走
+/// `WindowState::set_window_flags` → `apply_diff`，那里按
+/// `to_window_styles()` 把样式整份重写一遍；而 `to_window_styles()`
+/// 对非 CHILD 窗口**无条件**先加上 `WS_CAPTION | WS_SYSMENU`
+/// （tao-0.37.2 `window_state.rs:241`，只有 `CHILD` 才在 268~271 行摘掉）。
+/// 也就是说 `decorations:false` 只是把 `WS_THICKFRAME` 拿掉了，标题栏从没真删过：
+/// 每次 `show()` 都在我们刚摘干净之后把 `WS_CAPTION` 写回去，紧接着
+/// `SetWindowPos(SWP_FRAMECHANGED)` + `ShowWindow`。
+///
+/// 绕开 tao 仍然值得：它会在每次 show / hide / unminimize 时把样式整份写回去，
+/// 让样式在「已摘干净」和「带标题栏」之间来回跳，白白引起 DWM 重算和闪烁。
+/// 但**这并不能消掉那条浅蓝带子**：实测控制中心 `visible:false`、第一次显示时样式
+/// 已经是 `WS_POPUP`，带子照样在，还带着窗口标题文字 —— DWM 是在 `CreateWindowEx`
+/// 那一刻按 styles 建好帧的，之后改样式/改 DWM 属性都换不掉（见 `TOP_CUT` 的注释）。
+/// 对浮动的侧窗，解法是别露出那一块：窗口尺寸贴合内容、让不透明内容盖住它
+/// （托盘菜单和独立弹窗小窗都是这么做的），或者像主窗口那样把它挪出屏幕。
+///
+/// 代价：tao 那边的 VISIBLE / MINIMIZED 标志永远停在 false，判断可见性必须用
+/// `is_visible()`（它查的是 `IsWindowVisible`），最小化也要走 `minimize_window`。
+#[cfg(windows)]
+pub fn show_and_activate(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+    };
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        if IsIconic(h).as_bool() {
+            // 最小化过：SW_RESTORE 顺手还原并激活
+            let _ = ShowWindow(h, SW_RESTORE);
+        } else {
+            // SW_SHOW 会激活窗口，键盘输入才进得来
+            let _ = ShowWindow(h, SW_SHOW);
+        }
+        // 托盘点击 / 二次启动通常已经给了前台权限；拿不到时补一次 BringWindowToTop，
+        // 最差情况窗口只是没抢到焦点，内容照常可见。
+        if !SetForegroundWindow(h).as_bool() {
+            let _ = BringWindowToTop(h);
+            let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_and_activate(_hwnd: isize) {}
+
+/// 最小化，同样绕开 tao（理由见 `show_and_activate`）。
+#[cfg(windows)]
+pub fn minimize_window(hwnd: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_MINIMIZE};
+    unsafe {
+        let _ = ShowWindow(HWND(hwnd as *mut _), SW_MINIMIZE);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn minimize_window(_hwnd: isize) {}
+
+/// 量一遍「窗口 / 客户区 / WebView2 子窗口」三者的真实矩形，写进 launch.log。
+///
+/// 「组件顶边那条白条」排到现在，卡片 CSS（inset 高光、sheen、描边）、
+/// `WS_CAPTION`、DWM 非客户区、窗口区域外扩都逐一排除了，还剩下的高频嫌疑
+/// 只有一个：**WebView2 子窗口没有铺满窗口**。顶上留一条谁也画不到的带子，
+/// DWM 就一直把上一帧的像素留在那里——卡片挪走了它还留在旧位置，
+/// 只在区域盖到窗口最顶上（顶排卡片、拖拽整窗）时才露出来。
+///
+/// 这条日志把三个矩形并排打出来，谁短了、短了多少一眼就能看出来；
+/// 后面那句「症状」是给人看的结论，正常时不会出现。
+///
+/// 只在内容变化时才写日志（`LAST` 去重），所以可以在激活、拖拽、区域变化处随便调。
+#[cfg(windows)]
+pub fn dump_frames(hwnd: isize, tag: &str) {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindow, GetWindowLongPtrW, GetWindowRect, GWL_EXSTYLE, GWL_STYLE, GW_CHILD,
+        GW_HWNDNEXT,
+    };
+
+    let h = HWND(hwnd as *mut _);
+    let mut wr = RECT::default();
+    let mut cr = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(h, &mut wr);
+        let _ = GetClientRect(h, &mut cr);
+    }
+    if wr.right == wr.left || wr.bottom == wr.top {
+        return;
+    }
+    let ww = wr.right - wr.left;
+    let wh = wr.bottom - wr.top;
+    let cw = cr.right - cr.left;
+    let ch = cr.bottom - cr.top;
+
+    // 风格 / 扩展风格也打出来：WS_EX_LAYERED(0x80000) 在不在，决定「页面透明的地方
+    // 到底露出桌面、还是露出窗口自己的底色」——顶部那条浅蓝色带子就卡在这个区别上。
+    let style = unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32;
+    let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
+
+    let mut line = format!(
+        "[window] {tag} 窗口 {ww}x{wh}@({},{}) 客户区 {cw}x{ch} 风格 0x{style:08X} 扩展 0x{ex:08X}{}",
+        wr.left,
+        wr.top,
+        if ex & 0x0008_0000 != 0 { "(分层)" } else { "" }
+    );
+
+    // 子窗口逐个量（WebView2 只有一个；多列几个只为万一冒出别的子窗口）
+    let mut child = unsafe { GetWindow(h, GW_CHILD) }.ok().filter(|c| !c.0.is_null());
+    let mut n = 0;
+    let mut worst: Option<(i32, i32, i32, i32)> = None; // (dx, dy, dw, dh)
+    while let Some(c) = child {
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(c, &mut r) }.is_ok() {
+            let (dx, dy) = (r.left - wr.left, r.top - wr.top);
+            let (dw, dh) = (r.right - r.left, r.bottom - r.top);
+            line.push_str(&format!(" 子{n} {dw}x{dh}@({dx},{dy})"));
+            worst = Some((dx, dy, cw - dw, ch - dh));
+        }
+        n += 1;
+        if n >= 4 {
+            break;
+        }
+        child = unsafe { GetWindow(c, GW_HWNDNEXT) }.ok().filter(|c| !c.0.is_null());
+    }
+
+    // DWM 眼里的窗口框（含阴影保留量）：和 GetWindowRect 差一圈 = 有非客户区
+    let mut ef = RECT::default();
+    let got = unsafe {
+        DwmGetWindowAttribute(
+            h,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut ef as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    };
+    if got.is_ok() {
+        line.push_str(&format!(
+            " dwm {}x{}@({},{})",
+            ef.right - ef.left,
+            ef.bottom - ef.top,
+            ef.left,
+            ef.top
+        ));
+    }
+
+    if let Some((dx, dy, dw, dh)) = worst {
+        if dy > 1 || dh.abs() > 1 || dw.abs() > 1 || dx > 1 {
+            line.push_str(&format!(
+                "\n[window] 症状：WebView2 没盖住窗口（偏 {dx},{dy}，少 {dw}x{dh}）——顶上那条白条就是这块没人画的残留"
+            ));
+        }
+    }
+
+    use std::sync::Mutex;
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    if let Ok(mut last) = LAST.lock() {
+        if *last == line {
+            return;
+        }
+        *last = line.clone();
+    }
+    crate::desktop::log_launch(&line);
+}
+
+#[cfg(not(windows))]
+pub fn dump_frames(_hwnd: isize, _tag: &str) {}
 
 /// 临时置顶（自检截图、托盘菜单展开时用）。
 ///
@@ -186,6 +515,19 @@ pub fn is_visible(hwnd: isize) -> bool {
 
 #[cfg(not(windows))]
 pub fn is_visible(_hwnd: isize) -> bool {
+    false
+}
+
+/// 这扇窗是不是当前前台窗口。tao 的 `is_focused()` 查的是它自己的焦点状态，
+/// 而侧窗是用 Win32 显示/激活的，那边记不到，所以统一问系统。
+#[cfg(windows)]
+pub fn is_foreground(hwnd: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe { GetForegroundWindow() == HWND(hwnd as *mut _) }
+}
+
+#[cfg(not(windows))]
+pub fn is_foreground(_hwnd: isize) -> bool {
     false
 }
 
@@ -363,11 +705,21 @@ pub fn watch_open_hub<F: Fn() + Send + 'static>(_f: F) {}
 ///
 /// `paint` 是「只画不收鼠标」的矩形（toast 一类临时浮层）：窗口被裁成区域窗口后，
 /// 没报上来的部分会被整块裁掉，所以看得见的东西必须跟着一起报。
-pub fn set_regions(state: &AppState, rects: Vec<[f64; 4]>, paint: Vec<[f64; 4]>, force: bool) {
+pub fn set_regions(
+    state: &AppState,
+    rects: Vec<[f64; 4]>,
+    paint: Vec<[f64; 4]>,
+    force: bool,
+    drag: bool,
+) {
     if let Ok(mut h) = state.hit.lock() {
         h.regions = rects;
         h.paint = paint;
         h.force = force;
+        h.drag = force && drag;
+        if !h.drag {
+            h.drag_released = None;
+        }
     }
 }
 
@@ -386,6 +738,32 @@ pub fn set_regions(state: &AppState, rects: Vec<[f64; 4]>, paint: Vec<[f64; 4]>,
 ///
 /// 修法是彻底不要非客户区：清掉 caption 一族样式、补上 `WS_POPUP`，再用
 /// `SWP_FRAMECHANGED` 让系统重算一次非客户区。窗口依旧铺满全屏、依旧在桌面层。
+/// 窗口样式里还有没有「标题栏那一族」的位。
+///
+/// 只读一次 `GWL_STYLE`，不碰窗口——给 `spawn_hit_guard` 的自愈检查用：
+/// 安静的时候这一圈就是一次 GetWindowLongPtr，不会让 DWM 重算任何东西。
+#[cfg(windows)]
+fn caption_back(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, GWL_STYLE, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+        WS_THICKFRAME,
+    };
+
+    let style = unsafe { GetWindowLongPtrW(HWND(hwnd as *mut _), GWL_STYLE) } as u32;
+    let kill = WS_CAPTION.0
+        | WS_THICKFRAME.0
+        | WS_SYSMENU.0
+        | WS_MINIMIZEBOX.0
+        | WS_MAXIMIZEBOX.0;
+    style & kill != 0
+}
+
+#[cfg(not(windows))]
+fn caption_back(_hwnd: isize) -> bool {
+    false
+}
+
 #[cfg(windows)]
 pub fn strip_caption(hwnd: isize) {
     use windows::Win32::Foundation::HWND;
@@ -405,6 +783,7 @@ pub fn strip_caption(hwnd: isize) {
             | WS_MAXIMIZEBOX.0;
         let want = (style & !kill) | WS_POPUP.0;
         if want == style {
+            crate::desktop::log_launch(&format!("[window] 标题栏已干净 0x{style:08X}"));
             return;
         }
         // 改样式不会自己生效，必须 SWP_FRAMECHANGED 让系统把非客户区重算一遍
@@ -418,43 +797,155 @@ pub fn strip_caption(hwnd: isize) {
             0,
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
-        println!("[window] 去掉标题栏：0x{style:08X} → 0x{want:08X}");
+        let msg = format!("[window] 去掉标题栏：0x{style:08X} → 0x{want:08X}");
+        println!("{msg}");
+        crate::desktop::log_launch(&msg);
     }
 }
 
 #[cfg(not(windows))]
 pub fn strip_caption(_hwnd: isize) {}
 
-/// 去掉 DWM 给窗口画的那一圈边框与圆角（Windows 11 才有）。
+/// 关掉 DWM 给窗口画的非客户区（标题栏 / 边框 / 圆角）。
 ///
-/// 无边框弹窗本来不该有可见边框，但 Win11 会给每个顶层窗口画 1px 边框：
-/// 窗口铺满全屏时它正好压在屏幕边缘，看不出来；裁成区域之后，区域碰到窗口
-/// 边缘的地方就会露出一条浅线（组件贴着屏幕顶边时最明显）。顺手也关掉系统
-/// 圆角——圆角会把区域边缘再削一次，和卡片自己的圆角对不上。
+/// **卡片顶边那条白条就是没关 NC 渲染造成的**：窗口被激活时 DWM 会在窗口顶部
+/// 画一条 22~23px 的标题栏（浅色底，左上角是窗口标题 "fy-desktop"，最上面还有
+/// 一条强调色细边）。窗口铺满全屏时它压在屏幕顶边看不出来；一旦用 `SetWindowRgn`
+/// 把窗口裁成卡片形状，它就只剩卡片顶边那一块露在外面 —— 也就是「组件顶边白条」。
+/// 摘 `WS_CAPTION` 挡不住它：那是在改窗口样式，而这条带子是 DWM 的 NC 渲染。
+///
+/// 三个属性都要设，且**设完必须 `SWP_FRAMECHANGED`**：DWM 只在窗口框需要重算时
+/// 才去读 `DWMWA_NCRENDERING_POLICY`，光设属性不改位置/大小的话它不会重新生成
+/// 那一帧——之前只设属性、靠启动时那次 `strip_caption` 的 FRAMECHANGED，
+/// 顺序反了，所以 `nc=Ok(())` 却依然有带子。
+///
+/// `verbose` 只控制是否写日志：启动、激活时各写一次够用，别每圈都写。
 #[cfg(windows)]
-fn strip_dwm_frame(hwnd: windows::Win32::Foundation::HWND) {
+pub(crate) fn strip_dwm_frame(hwnd: isize, verbose: bool) {
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_DONOTROUND,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+        DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMNCRP_DISABLED,
+        DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     };
 
+    // 和 Win32 的 MARGINS 同布局；crate 把 MARGINS 放在 Win32::UI::Controls 里，
+    // 为了这一处不出一个结构体去多开整个 Controls 特性，本地声明一份。
+    #[repr(C)]
+    struct Margins {
+        cx_left: i32,
+        cy_top: i32,
+        cx_right: i32,
+        cy_bottom: i32,
+    }
+
+    let h = HWND(hwnd as *mut _);
     let border = DWMWA_COLOR_NONE;
     let corner = DWMWCP_DONOTROUND;
+    let policy = DWMNCRP_DISABLED;
+    // DWMWA_SYSTEMBACKDROP_TYPE(38) = DWMSBT_NONE(1)：把系统的 Mica / 亚克力背板关掉。
+    // 实测窗口顶部 22px 里有一套浅蓝色（167,192,224）——同一张卡片底角是干净的，
+    // 说明它画在客户区边缘而不是卡片里；Tauri 的透明窗口会带上系统背板，背板颜色
+    // 是整套壁纸的模糊平均色，正好就是这种浅蓝。用常量字面量而不是具名常量，
+    // 免得不同 windows crate 版本里这个枚举还没生成。
+    let backdrop = 1i32;
+    // tao 建透明窗口时调过 DwmEnableBlurBehindWindow（空区域 = 整窗逐像素透明，
+    // 见 tao-0.37.2 的 on_create）。副作用是 DWM 会把客户区边缘当成「玻璃框」来画：
+    // 窗口顶部 22px 那条浅蓝色带子就是它。把扩展边框收成 0 边距，DWM 就不再往
+    // 客户区里画框；逐像素透明由 blur-behind 那一份继续负责。
+    // 万一收掉之后卡片圆角变成黑楔形，用 FY_KEEPFRAME=1 原样跑（不必重编）对比。
+    let keep_frame = std::env::var_os("FY_KEEPFRAME").is_some();
     unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
+        let margins = Margins {
+            cx_left: 0,
+            cy_top: 0,
+            cx_right: 0,
+            cy_bottom: 0,
+        };
+        let rf = if keep_frame {
+            None
+        } else {
+            Some(DwmExtendFrameIntoClientArea(
+                h,
+                &margins as *const Margins as *const _,
+            ))
+        };
+        // FY_NOBLUR=1：连 tao 的 DwmEnableBlurBehindWindow 也一并关掉。
+        // 这是判断「带子到底出自扩展边框还是 blur-behind」的那一刀——两者都关掉
+        // 之后圆角还发白，就说明它根本不在这个窗口里。
+        let no_blur = std::env::var_os("FY_NOBLUR").is_some();
+        let rbl = if no_blur {
+            use windows::Win32::Graphics::Dwm::{
+                DwmEnableBlurBehindWindow, DWM_BLURBEHIND, DWM_BB_ENABLE,
+            };
+            let bb = DWM_BLURBEHIND {
+                dwFlags: DWM_BB_ENABLE,
+                fEnable: windows::core::BOOL(0),
+                hRgnBlur: Default::default(),
+                fTransitionOnMaximized: windows::core::BOOL(0),
+            };
+            Some(DwmEnableBlurBehindWindow(h, &bb))
+        } else {
+            None
+        };
+        let rn = DwmSetWindowAttribute(
+            h,
+            DWMWA_NCRENDERING_POLICY,
+            &policy as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&policy) as u32,
+        );
+        let rbd = DwmSetWindowAttribute(
+            h,
+            DWMWINDOWATTRIBUTE(38),
+            &backdrop as *const _ as *const core::ffi::c_void,
+            std::mem::size_of_val(&backdrop) as u32,
+        );
+        let rb = DwmSetWindowAttribute(
+            h,
             DWMWA_BORDER_COLOR,
             &border as *const u32 as *const core::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
+        let rc = DwmSetWindowAttribute(
+            h,
             DWMWA_WINDOW_CORNER_PREFERENCE,
             &corner as *const _ as *const core::ffi::c_void,
             std::mem::size_of_val(&corner) as u32,
         );
+        // 让 DWM 真的按新策略重算一次窗口框（否则属性只是记下来，画面上不动）
+        let _ = SetWindowPos(
+            h,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        if verbose {
+            // 0x80070057（E_INVALIDARG）= 当前系统不认识这个属性，那条带子就还在。
+            crate::desktop::log_launch(&format!(
+                "[window] DWM 非客户区：frame={:?} blur={rbl:?} nc={rn:?} backdrop={rbd:?} border={rb:?} corner={rc:?}",
+                if keep_frame { "保持(环境变量)".to_string() } else { format!("{rf:?}") }
+            ));
+        }
     }
 }
+
+/// 重新压一遍 DWM 的非客户区设置。
+///
+/// 窗口每次被激活，系统都会按「激活态」再渲染一次 NC——标题栏就是这么回来的。
+/// 所以激活时调一次（不写日志），启动时由 `apply_window_region` 带日志调一次。
+#[cfg(windows)]
+pub fn reassert_dwm_frame(hwnd: isize) {
+    strip_dwm_frame(hwnd, false);
+}
+
+#[cfg(not(windows))]
+pub fn reassert_dwm_frame(_hwnd: isize) {}
 
 /// 屏幕坐标的热区 → 窗口内的区域矩形（物理像素）。
 ///
@@ -516,11 +1007,11 @@ pub fn apply_window_region(app: &AppHandle, state: &AppState) {
     };
 
     // None = 整窗（清掉区域）；Some(list) = 只保留这些矩形（空表示什么都不留）
+    let outer = win.outer_size().unwrap_or(PhysicalSize::new(0, 0));
     let target: Option<Vec<[i32; 4]>> = if force {
         None
     } else {
-        let origin = win.outer_position().map(|p| (p.x, p.y)).unwrap_or((0, 0));
-        let size = win.outer_size().unwrap_or(PhysicalSize::new(0, 0));
+        let size = outer;
         if size.width == 0 || size.height == 0 {
             // 量不出窗口尺寸时别裁：一个空区域等于把窗口整个抹掉
             return;
@@ -536,7 +1027,11 @@ pub fn apply_window_region(app: &AppHandle, state: &AppState) {
             .ok()
             .and_then(|v| v.trim().parse::<i32>().ok())
             .unwrap_or(0);
-        let list: Vec<[i32; 4]> = window_rects(&rects, origin, size, pad)
+        // 前端报上来的矩形是**窗口内**物理坐标（getBoundingClientRect × dpr），
+        // 不是屏幕坐标。窗口顶边被挪到屏幕外 TOP_CUT 之后原点不再是 (0,0)，
+        // 这里若再减一遍原点，整片区域会跟着窗口一起偏 26px（卡片顶边被切掉、
+        // 卡片下面多出 26px 桌面）。所以要传零原点。
+        let list: Vec<[i32; 4]> = window_rects(&rects, (0, 0), size, pad)
             .into_iter()
             .filter_map(|r| {
                 let y0 = r[1].max(top_min);
@@ -561,15 +1056,41 @@ pub fn apply_window_region(app: &AppHandle, state: &AppState) {
     // 交给 DWM 按下一帧合成，反而没有这一帧。
     let hwnd = HWND(crate::commands::hwnd_of(&win) as *mut _);
 
-    // 边框是窗口级属性，第一次动手时清一次就够
+    // NC 渲染是窗口级属性，第一次动手时清一次就够（之后的激活由 reassert_dwm_frame 负责）
     static FRAME_STRIPPED: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
     if !FRAME_STRIPPED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        strip_dwm_frame(hwnd);
+        strip_dwm_frame(crate::commands::hwnd_of(&win), true);
     }
     let ok = unsafe {
         match &target {
-            None => SetWindowRgn(hwnd, None, false) != 0,
+            // 整窗。这里**不用** `SetWindowRgn(hwnd, None)`：形状从「几个矩形」
+            // 一步变成「没有形状」时，DWM 只把新补进来的那一块当作增量合成，
+            // 形状外那些从来没被合成过的旧像素不会重算——「组件顶边那条白条」
+            // 就是它们。改成「先缩 1px 的矩形、再整窗矩形」，形状连续变两次，
+            // 整块窗口才会重走一遍合成。
+            None => {
+                let (w, h) = (outer.width as i32, outer.height as i32);
+                if w > 2 && h > 2 {
+                    let pre = CreateRectRgn(1, 1, w - 1, h - 1);
+                    if !pre.0.is_null() && SetWindowRgn(hwnd, Some(pre), false) == 0 {
+                        let _ = DeleteObject(HGDIOBJ(pre.0));
+                    }
+                }
+                if w <= 0 || h <= 0 {
+                    SetWindowRgn(hwnd, None, false) != 0
+                } else {
+                    let full = CreateRectRgn(0, 0, w, h);
+                    if full.0.is_null() {
+                        false
+                    } else if SetWindowRgn(hwnd, Some(full), false) != 0 {
+                        true
+                    } else {
+                        let _ = DeleteObject(HGDIOBJ(full.0));
+                        false
+                    }
+                }
+            }
             Some(list) => {
                 let region = CreateRectRgn(0, 0, 0, 0);
                 if region.0.is_null() {
@@ -597,6 +1118,17 @@ pub fn apply_window_region(app: &AppHandle, state: &AppState) {
     if !ok {
         eprintln!("[window] 设置窗口区域失败，保持原样");
         return;
+    }
+
+    // 形状改完，让窗口和 WebView 子窗口立刻整块走一遍重画（RDW_UPDATENOW = 同步）。
+    // 不带 RDW_ERASE：透明窗口被擦背景会先闪一层不透明底色。
+    unsafe {
+        let _ = RedrawWindow(
+            Some(hwnd),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+        );
     }
 
 

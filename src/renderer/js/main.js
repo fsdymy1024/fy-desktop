@@ -75,6 +75,8 @@ async function boot() {
   S.shotMode = !!b.shot;
   S.palette = Array.isArray(b.palette) ? b.palette : [];
   S.launcherEntries = Array.isArray(b.launcher_entries) ? b.launcher_entries : [];
+  // 窗口顶边被后端挪到屏幕外多少（物理像素，见 window::TOP_CUT）。
+  S.cut = b.cut || 0;
 
   layoutStage();
   applyMaterial();
@@ -135,11 +137,12 @@ function layoutStage() {
   const stage = $('#stage');
   stage.style.width = `${S.design.w}px`;
   stage.style.height = `${S.design.h}px`;
-  stage.style.transform = `scale(${S.scale})`;
+  // 窗口比屏幕高出 S.cut：整块舞台下移同样距离，卡片在屏幕上的位置才不变。
+  // translate 写在 scale 左边——变换从右往左作用，所以这一下是平移 S.cut 个
+  // **CSS 像素**（不跟着缩放走），正好对上后端挪出去的物理像素 S.cut/dpr。
+  stage.style.transform = `translate(0px, ${(S.cut || 0) / dpr()}px) scale(${S.scale})`;
   document.documentElement.style.setProperty('--shot-w', `${S.design.w}px`);
   document.documentElement.style.setProperty('--shot-h', `${S.design.h}px`);
-  // 缩放档位变了，底图被放大的倍数跟着变，模糊半径要重算
-  applyShotBlur();
 }
 
 function applyMaterial() {
@@ -574,7 +577,19 @@ function startDrag(e, el, w) {
   S.force = true;
   updateHit();
 
+  // 拖到窗口外（副屏、任务栏）松手时 pointerup 可能收不到。只靠它复位的话，
+  // S.force 会永远停在 true——窗口保持整屏，桌面点击全被这块透明窗口吃掉，
+  // 看起来就是「桌面卡死」。四道保险：捕获指针、认 pointercancel、
+  // move 里检查按键是否已经松开、再加一个超时兜底。
+  let done = false;
+  let watchdog = 0;
+
   const onMove = (ev) => {
+    // 在窗口外松开时可能只收到 move（buttons=0），顺手收尾
+    if (ev.buttons === 0) {
+      finish();
+      return;
+    }
     const dx = (ev.clientX - sx) / S.scale;
     const dy = (ev.clientY - sy) / S.scale;
     const { xs, ys } = refLines(w.id);
@@ -589,17 +604,33 @@ function startDrag(e, el, w) {
     place(el, w);
   };
 
-  const onUp = () => {
+  const finish = () => {
+    if (done) return;
+    done = true;
     window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('pointerup', finish);
+    window.removeEventListener('pointercancel', finish);
+    clearTimeout(watchdog);
+    try {
+      if (el.hasPointerCapture?.(e.pointerId)) el.releasePointerCapture(e.pointerId);
+    } catch {
+      /* 指针早没了也无所谓 */
+    }
     S.force = false;
     hideGuides();
     save();
     updateHit();
   };
 
+  try {
+    el.setPointerCapture(e.pointerId);
+  } catch {
+    /* 老 WebView2 不支持也没关系，其余三道保险还在 */
+  }
   window.addEventListener('pointermove', onMove);
-  window.addEventListener('pointerup', onUp);
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', finish);
+  watchdog = setTimeout(finish, 30000);
 }
 
 function addWidget(kind, size, material) {
@@ -988,42 +1019,14 @@ function attachPanelChrome(el) {
 
 /* ============================ 毛玻璃 ============================ */
 
-/** 后端出的底图是多大幅度的降采样原图，模糊就按图上多少像素算。
- *  这两个值必须和 glass.rs 里 snapshot 的 grab_screen(3, ...) 对上：
- *  图上 sigma 13 的特征尺度，放大 k 倍落到舞台上就是 13k 个 design px。 */
-const SHOT_SIGMA = 13;
-let shotImgW = 0;
-let shotSrc = '';
-
-/** 把「1/3 降采样图上的 sigma」换算成当前舞台坐标系的 CSS blur 半径。
- *  换缩放档位（S.scale 变）或换 DPI 时底图会被放大不同倍数，写死 39px
- *  在 200% 缩放的屏上会糊得过头，所以每次都要按图宽重算。 */
-function applyShotBlur() {
-  if (!shotImgW) return; // 图还没量出来，先用 CSS 的兜底值
-  const k = (S.design.w || shotImgW) / shotImgW;
-  document.documentElement.style.setProperty('--glass-blur', `${(SHOT_SIGMA * k).toFixed(1)}px`);
-}
-
-/** 量一次底图的像素宽。只在底图本身换了才重新解码，切材质/挪卡片不碰它。 */
-function measureShot() {
-  if (shotSrc === S.shot) {
-    applyShotBlur();
-    return;
-  }
-  const img = new Image();
-  img.onload = () => {
-    shotSrc = S.shot;
-    shotImgW = img.naturalWidth || 0;
-    applyShotBlur();
-  };
-  img.src = S.shot;
-}
-
+/** 底图是后端出的整屏降采样图，模糊也由后端做完（glass.rs 的 snapshot：1/3 降采样
+ *  图上 sigma 13）——这里只把它贴到卡片上，不再做 CSS `filter: blur()`。
+ *  那个 blur 会给玻璃层单开一个合成层，而且画到卡片矩形之外：卡片挪走时
+ *  Chromium 只按卡片矩形重画，外扩那一圈留在原地，「组件顶边那条白条」就是它。 */
 function paintShotVars() {
   if (!S.shot) return;
   document.documentElement.style.setProperty('--shot', `url("${S.shot}")`);
   document.body.dataset.glass = '1';
-  measureShot();
   scheduleTone();
 }
 
@@ -1144,6 +1147,35 @@ function scheduleHit() {
   });
 }
 
+/** 把整块视口「刷」一遍：铺一层全屏、几乎全透明的膜，两帧后撤掉。
+ *
+ *  窗口是按组件矩形裁出来的（后端 `SetWindowRgn`），被裁掉的那块像素 DWM 不会
+ *  再去更新：卡片拖走之后，它原来那块就停在上一帧。等区域重新盖住那里（拖拽时
+ *  整窗接管、顶排卡片贴着屏幕顶边），露出来的就是残留内容——就是「组件顶边那条
+ *  白条」，它永远长在屏幕最顶上那 22 像素里。
+ *
+ *  只改 body 的 opacity 力度不够（合成器会认为画面没变、只更新变化的区域），
+ *  所以直接铺一层 100vw×100vh 的透明膜：铺上去是一次整屏重画，撤掉又是一次，
+ *  两次之后那一条就真的是干净的透明像素，桌面原样透出来。
+ *  0.002 的黑在肉眼里不存在，60ms 后撤掉，平时不占任何开销。
+ */
+let wipeEl = null;
+let wipeTimer = 0;
+function kickRepaint() {
+  if (!wipeEl) {
+    wipeEl = document.createElement('div');
+    wipeEl.id = 'fy-wipe';
+    document.body.appendChild(wipeEl);
+  }
+  wipeEl.dataset.on = '1';
+  clearTimeout(wipeTimer);
+  wipeTimer = setTimeout(() => {
+    delete wipeEl.dataset.on;
+  }, 60);
+}
+
+let lastHitSig = '';
+
 function updateHit() {
   const rects = [];
   // pad：窗口只保留报上去的矩形（+ 一圈外扩），外扩就是给阴影留的地方。
@@ -1184,7 +1216,23 @@ function updateHit() {
   // 托盘菜单不算「整窗接管」了：菜单盒本身就在 rects 里，窗口只覆盖它。
   // 整窗接管等于把窗口恢复成整屏，视频立刻又开始卡（见 apply_window_region）。
   const force = S.edit || S.force;
-  invoke('set_hit_regions', { rects, paint, force: !!force }).catch(() => {});
+  // drag：这次 force 是不是一次性拖拽（编辑态不算）。后端在左键抬起 1.5 秒
+  // 还没收到复位时会自动裁回组件区域——拖到窗口外松手丢了 pointerup，
+  // 桌面也不会被一块整屏的透明窗口一直吃掉。
+  invoke('set_hit_regions', { rects, paint, force: !!force, drag: !!S.force })
+    // 区域一变（尤其变大）就整帧重画一次：新露出来的那块像素是上一帧的残影，
+    // 不改区域就永远清不掉（见 kickRepaint）。等后端把区域应用完再抖，
+    // 否则重画发生在裁切之前，抖动的那一帧又被裁掉了。
+    .then(() => {
+      const sig = force
+        ? '整窗'
+        : rects.map((r) => r.join(',')).join(';') + '|' + paint.map((r) => r.join(',')).join(';');
+      if (sig !== lastHitSig) {
+        lastHitSig = sig;
+        kickRepaint();
+      }
+    })
+    .catch(() => {});
 }
 
 /** 写入配置。后端返回它最终采纳的那份（含新的 rev），
@@ -1318,7 +1366,11 @@ function applyScale(scale) {
 
   S.cfg.scale = v;
   S.scale = ui;
-  S.design = { w: window.innerWidth / ui, h: window.innerHeight / ui };
+  // 设计画布 = 屏幕，不是窗口：窗口顶上多出的 S.cut 是屏幕外的系统标题栏。
+  S.design = {
+    w: window.innerWidth / ui,
+    h: (window.innerHeight - (S.cut || 0) / dpr()) / ui,
+  };
 
   const o = S.cfg.organizer;
   if (o) {
@@ -1713,7 +1765,10 @@ function bindGlobalEvents() {
         invoke('open_config_dir').catch(() => {});
         break;
       case 'quit':
-        invoke('quit_app');
+        invoke('hub_log', { msg: '[tray] 主窗口收到 quit' }).catch(() => {});
+        invoke('quit_app').catch((err) =>
+          invoke('hub_log', { msg: `[tray] quit_app 失败：${err?.message || err}` }).catch(() => {})
+        );
         break;
       case 'autostart': {
         // 勾选切换不关菜单，和原生勾选菜单的行为一致

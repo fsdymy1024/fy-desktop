@@ -1,0 +1,103 @@
+/* 独立弹窗小窗（dlg）—— 窗口独立绘制，不复用控制中心，也不裁剪窗口形状。
+ *
+ * 布局只有两层：
+ *   #backdrop  与屏幕对齐的桌面底图，铺满整个窗口。DWM 在创建窗口时画死的那条
+ *              浅蓝系统标题栏就压在 WebView 内容下面，被这张底图盖住；弹窗圆角
+ *              切口里露出来的也是底图，看起来就是桌面本身。
+ *   #box       弹窗卡片。尺寸 = 窗口尺寸，四角按全局圆角预设绘制。
+ */
+
+html,
+body {
+  height: 100%;
+}
+
+#backdrop {
+  position: fixed;
+  inset: 0;
+  background-repeat: no-repeat;
+  background-color: #0b0f18;
+}
+
+#box {
+  position: fixed;
+  inset: 0;
+}
+
+#box .dlg {
+  /* hub.css 的 .dlg 提供表单样式；这里只接管尺寸、字体和颜色变量。
+     hub.css 把变量挂在 .app 上，这个窗口没有 .app，必须自己挂一份。 */
+  --font: "MiSans", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI",
+    "Segoe UI", system-ui, sans-serif;
+  --ink: rgba(238, 243, 250, 0.94);
+  --ink2: rgba(238, 243, 250, 0.58);
+  --ink3: rgba(238, 243, 250, 0.36);
+  --line: rgba(255, 255, 255, 0.09);
+  --line2: rgba(255, 255, 255, 0.14);
+  --card: rgba(255, 255, 255, 0.045);
+  --hover: rgba(140, 190, 255, 0.1);
+  --accent: #e2622c;
+  --accent-soft: rgba(226, 98, 44, 0.14);
+  --ok: #4ec38a;
+  --bad: #ff8a6a;
+
+  /* 不能写 100%：窗口尺寸要从卡片内容量出来，100% 会量到配置里的初始窗口尺寸。
+     430px 是和控制中心弹窗同一个设计宽度，再按同一套 --ui 放大，4K 上尺寸才一致。 */
+  width: 430px;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  transform: scale(var(--ui, 1));
+  transform-origin: 0 0;
+  /* 圆角预设由 hub.js / dialog.js 写进 --dlg-radius：
+     直角 0、小圆角 6、经典 14、柔和 17、连续 26（和 hub.css 的半径补偿一致）。
+     支持 corner-shape 的 WebView2 仍会叠加超椭圆形状。 */
+  border-radius: var(--dlg-radius, 14px);
+  background: linear-gradient(170deg, #2e384a, #181f2c);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 11px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* 标题行是抓手（见 dialog.js 的 startDragging） */
+#box .dlg-head {
+  cursor: move;
+}
+
+body[data-mat="dusk"] #box .dlg {
+  --ink: rgba(255, 249, 243, 0.94);
+  --ink2: rgba(255, 249, 243, 0.56);
+  --ink3: rgba(255, 249, 243, 0.34);
+  --line: rgba(255, 255, 255, 0.085);
+  --line2: rgba(255, 255, 255, 0.13);
+  --hover: rgba(255, 200, 160, 0.1);
+  background: linear-gradient(170deg, #3a2c24, #1c1613);
+}
+
+body[data-mat="solid"] #box .dlg {
+  --ink: rgba(246, 244, 241, 0.94);
+  --ink2: rgba(246, 244, 241, 0.54);
+  --ink3: rgba(246, 244, 241, 0.32);
+  --line: rgba(255, 255, 255, 0.08);
+  --line2: rgba(255, 255, 255, 0.09);
+  --hover: rgba(255, 255, 255, 0.07);
+  background: linear-gradient(170deg, #3c4044, #222528);
+}
+
+.dlg-toast {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 10px;
+  z-index: 5;
+  padding: 6px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: rgba(12, 16, 24, 0.94);
+  color: #eee;
+  font-size: 10.5px;
+  text-align: center;
+}

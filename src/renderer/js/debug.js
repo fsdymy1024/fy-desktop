@@ -16,6 +16,126 @@ import { invoke, dbg } from './bridge.js';
 const $ = (s, r = document) => r.querySelector(s);
 const dpr = () => window.devicePixelRatio || 1;
 
+/** 屏幕顶边探针（FY_UI=probe）：在顶边那条带子里画一排头发丝细的标记线。
+ *
+ *  白条占 y=1..20（22 物理像素那一段），所以线画在 0 / 5 / 10 / 15 / 21 五个高度：
+ *    · 五条线都在、而且线横穿白条内部还能看见  → 白条在我们的画面**下面**
+ *      （合成器留下的旧像素 / 我们自己的图层没重画），是重画问题；
+ *    · 白条那一段里的线（5/10/15）被吞掉，只剩 0 和 21 两条 → 白条在我们的
+ *      画面**上面**，那是另一个窗口或 DWM 画的，得往系统侧查。
+ *
+ *  按键（每一档都进编辑态：区域给整窗，顶边整条露出来，白条藏不住）：
+ *    · F9 隐藏全部卡片（html[data-nocard]）
+ *    · F7 隐藏玻璃层（html[data-noglass] → .surface::before 不画）
+ *    · F8 隐藏整个 #stage（html[data-nostage] → 只剩 body 层）
+ *    · F6 强制 #stage 丢掉合成层重画一遍（判断「旧像素是不是没被重画」）
+ *    · F5 把卡片改回普通 17px 圆角（验证 corner-shape 那条渲染路径）
+ *    · F4 在卡片下面铺一层浅灰纯色（#fy-floor）：壁纸偏暗时玻璃残影贴上去
+ *      本来就不刺眼，铺浅灰底之后任何一块没重画的旧卡片像素都会变成深色块
+ *
+ *  三档一起看就能定位白条属于哪一层：F8 还留着 → 在我们的窗口表面里且不在
+ *  #stage 里（body 层旧像素）；F8 一藏就没了 → 在 #stage 里；F7 一藏就没了
+ *  → 是玻璃底图那一层；F6 按一下就没 → 纯粹是合成层没重画，可以就地修。 */
+function installTopProbe(setEdit) {
+  const line = (y, color) => {
+    const d = document.createElement('div');
+    d.style.cssText =
+      `position:fixed;left:0;top:${y}px;right:0;height:1px;background:${color};` +
+      'z-index:2147483647;pointer-events:none';
+    document.body.appendChild(d);
+  };
+  line(0, '#ff00ff');
+  line(5, '#ff0000');
+  line(10, '#00ff00');
+  line(15, '#0000ff');
+  line(21, '#00ffff');
+  line(44, '#ffff00');
+
+  const hud = document.createElement('div');
+  hud.id = 'fy-probe-hud';
+  hud.style.cssText =
+    'position:fixed;left:8px;bottom:8px;z-index:2147483647;font:12px monospace;color:#000;' +
+    'background:#fff;padding:2px 6px;border-radius:4px;pointer-events:none;opacity:0.9';
+  const state = { cards: false, glass: false, stage: false, plain: false, floor: false };
+  const label = (extra = '') => {
+    const on = [];
+    if (state.floor) on.push('白底');
+    if (state.plain) on.push('普通圆角');
+    if (state.cards) on.push('卡片隐藏');
+    if (state.glass) on.push('玻璃层隐藏');
+    if (state.stage) on.push('舞台隐藏');
+    hud.textContent =
+      `探针 ${on.length ? on.join(' · ') : '原样'}` +
+      `${extra ? ' · ' + extra : ''} · F4白底 F5圆角 F6重画 F7玻璃 F8舞台 F9卡片`;
+  };
+  label();
+  document.body.appendChild(hud);
+
+  // 白底：铺一张浅灰纯色到卡片下面（插在 #stage 之前，两者 z-index 都是 auto，
+  // DOM 顺序决定绘制次序）。壁纸太暗时，浅色的玻璃残影贴在深色桌面上看着本来就
+  // 不刺眼；换成浅灰底，任何一块没被重画的旧卡片像素都会变成「深色块」，一眼就能看出。
+  let floor = null;
+  const setFloor = (on) => {
+    if (on && !floor) {
+      floor = document.createElement('div');
+      floor.id = 'fy-floor';
+      floor.style.cssText = 'position:absolute;inset:0;background:#e6ebf1';
+      document.body.insertBefore(floor, document.body.firstChild);
+    } else if (!on && floor) {
+      floor.remove();
+      floor = null;
+    }
+  };
+
+  const apply = () => {
+    const html = document.documentElement;
+    const map = [
+      ['plain', 'plaincorner'],
+      ['cards', 'nocard'],
+      ['glass', 'noglass'],
+      ['stage', 'nostage']
+    ];
+    for (const [k, attr] of map) {
+      if (state[k]) html.dataset[attr] = '1';
+      else delete html.dataset[attr];
+    }
+    setFloor(state.floor);
+    // 任何一档都保持编辑态：区域是整窗，顶边那条才会露出来
+    setEdit(true);
+    label();
+  };
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'F4') {
+      state.floor = !state.floor;
+      apply();
+    } else if (e.key === 'F9') {
+      state.cards = !state.cards;
+      apply();
+    } else if (e.key === 'F8') {
+      state.stage = !state.stage;
+      apply();
+    } else if (e.key === 'F7') {
+      state.glass = !state.glass;
+      apply();
+    } else if (e.key === 'F5') {
+      state.plain = !state.plain;
+      apply();
+    } else if (e.key === 'F6') {
+      // will-change 一撤，Chromium 就把 #stage 从合成树上摘下来、内容并回父层重画一遍；
+      // 停两拍再挂回去。白条如果是「合成层没重画」，这一下就没了。
+      const stage = $('#stage');
+      stage.style.willChange = 'auto';
+      void stage.offsetWidth;
+      label('已强制重画');
+      setTimeout(() => {
+        stage.style.willChange = '';
+        label();
+      }, 160);
+    }
+  });
+}
+
 /** 等收纳面板真的渲染出来（要等桌面扫描返回，可能要几秒） */
 function waitPanel(cb, tries = 80) {
   const panel = $('#organizer');
@@ -175,6 +295,10 @@ export function installDebug(S, api) {
 
   // FY_UI=edit：进编辑模式，用来核对虚线框、参考线这些只在编辑态出现的东西
   if (uitest === 'edit') setTimeout(() => setEdit(true), 400);
+
+  // FY_UI=probe：屏幕顶边画三条标记线（不遮挡），并支持 F9 关掉玻璃底图层。
+  // 用途：白条出现时判断它压在我们的画面上，还是我们的画面压在它上面。
+  if (uitest === 'probe') installTopProbe(setEdit);
 
   // FY_UI=orgfold：进编辑态再点一次「全部折叠/展开」，核对按钮图标与整列分组是否真的收起
   if (uitest === 'orgfold') {

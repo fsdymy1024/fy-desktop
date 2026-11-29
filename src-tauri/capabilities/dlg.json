@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "dlg",
+  "description": "独立弹窗小窗：只调用后端命令（启动/定位/显隐、天气地区与分组表单）并监听 dlg:intent。窗口显隐与摆位全在 Rust 侧完成，前端不需要窗口 API。",
+  "windows": ["dlg"],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:app:default",
+    "core:window:allow-start-dragging"
+  ]
+}

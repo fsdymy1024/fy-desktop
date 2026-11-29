@@ -74,6 +74,47 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* 整屏刷一次（见 main.js 的 kickRepaint）：窗口被裁成组件矩形后，区域之外的像素
+   DWM 不会更新，卡片拖走后旧位置就留着上一帧的残影。这层 100vw×100vh、0.002 黑的
+   膜铺上去再撤掉，等于强制整块视口重画两遍 —— 肉眼看不见，但残影会被干净像素替换。 */
+#fy-wipe {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.002);
+  display: none;
+}
+
+#fy-wipe[data-on="1"] {
+  display: block;
+}
+
+/* 顶边探针（FY_UI=probe，F6~F9 切换），逐层关掉，看白条属于哪一层：
+   · 卡片全隐藏（F9）——卡片内容还画着没有；
+   · 玻璃层隐藏（F7）——底图那一层是不是还在那条带子里；
+   · 舞台隐藏（F8）——白条是 #stage 里的，还是 body 层/窗口表面的旧像素。
+   任一档都配合编辑态（整窗区域），屏幕顶边整条都会露出来。 */
+html[data-nocard] #stage .card {
+  display: none;
+}
+
+html[data-noglass] #stage .surface::before {
+  display: none;
+}
+
+html[data-nostage] #stage {
+  display: none;
+}
+
+/* F5：运行时把卡片的 corner-shape 关掉（回到普通 17px 圆角）。
+   用户反馈「圆角风格不是直角时白条很明显」，这一档就是直接验证 corner-shape
+   这条渲染路径是不是白条的成因——一按就没，就不用再往合成器那边找了。 */
+html[data-plaincorner] #stage .surface {
+  corner-shape: round !important;
+  border-radius: var(--radius) !important;
+}
+
 button {
   font-family: inherit;
   border: 0;
@@ -114,44 +155,38 @@ button {
   isolation: isolate;
 }
 
-/* 真实桌面底图：后端出的整屏降采样原图（未模糊），按卡片坐标裁切。
+/* 真实桌面底图：后端出的整屏降采样图，按卡片坐标裁切。
    白膜必须画在这一层的最上面（background-image 的第一层），不能靠 .surface 的
    background——元素的背景永远在伪元素之下，底图一铺就把白膜盖死了。
    以前就是这么写的：玻璃开起来等于直接把壁纸贴在卡片上，材质只剩边框差别，
    文字还是深色，在深色壁纸上根本看不清。
 
-   模糊在这里做，不在后端做：`--glass-blur` 是个 CSS 变量，改模糊强度只是改
-   一个数值，不需要重新抓屏。半径按「底图被放大多少倍」由 JS 换算（见
-   main.js 的 applyShotBlur）。 */
+   模糊在后端做（glass.rs 抓完降采样图就地模糊，见那里的注释），这里只负责贴图。
+   以前是 `inset: -模糊半径` + `filter: blur()`：外扩那一圈是为了让 blur 能取到
+   卡片外面的像素。代价是这一层自己成了一个合成层，而且**画到了卡片矩形之外**：
+   卡片被挪走时，Chromium 只按卡片矩形重画，外扩出去的那 20px 没人管，
+   就留在原地——「组件顶边那条白条」就是这一条模糊外扩的残影，只在窗口区域
+   重新盖住屏幕顶边时才看得见。后端预模糊之后不需要外扩了，这层正好卡在卡片
+   自己的框里，挪走时一起重画。 */
 .surface::before {
   content: "";
   position: absolute;
-  /* 比卡片大一圈：filter: blur 取不到边界外的像素，紧贴 inset:0 会让四周
-     渐隐发虚。外扩后由 .surface 的 overflow + 圆角在模糊**之后**裁切，
-     边缘才是干净的。多出来的部分被裁掉，所以光带/白膜观感不变。 */
-  inset: calc(-1 * var(--glass-blur, 39px));
+  inset: 0;
   z-index: 0;
-  filter: blur(var(--glass-blur, 39px));
-  /* 三层：顶部镜面光带（最上）→ 白膜 → 底图。
-     光带只盖住左上角一片，模拟玻璃顶面的反光（atrium highlight 0.8）。 */
-  background-image: linear-gradient(168deg, var(--sheen-hi) 0%, var(--sheen-mid) 26%, rgba(255, 255, 255, 0) 46%),
-    linear-gradient(var(--veil), var(--veil)), var(--shot, none);
-  background-size: 100% 100%, 100% 100%, var(--shot-w, 0px) var(--shot-h, 0px);
-  /* 底图必须跟着外扩量反向补偿，否则整张壁纸会往右下跑一整个 blur 半径 */
-  background-position: 0 0, 0 0,
-    calc(var(--shot-x, 0px) + var(--glass-blur, 39px)) calc(var(--shot-y, 0px) + var(--glass-blur, 39px));
-  background-repeat: no-repeat, no-repeat, no-repeat;
+  /* 两层：白膜 → 底图。原来的「顶部镜面光带」已去掉：168deg 的高光被
+     overflow 裁在卡片顶边，只剩一条 3px 的亮带，深色玻璃上看着像残留的
+     标题栏（像素取样约 210,230,245，宽度约为卡片的 70%，右端渐隐）。
+     想要反光时再加回来，变量 --sheen-hi / --sheen-mid 还留着。 */
+  background-image: linear-gradient(var(--veil), var(--veil)), var(--shot, none);
+  background-size: 100% 100%, var(--shot-w, 0px) var(--shot-h, 0px);
+  background-position: 0 0, var(--shot-x, 0px) var(--shot-y, 0px);
+  background-repeat: no-repeat, no-repeat;
   opacity: 0;
   transition: opacity 0.45s ease;
 }
 
 body[data-glass="1"] .surface::before {
   opacity: 1;
-}
-
-/* 没有底图（全石墨 / 抓屏失败）时不必跑一遍全屏模糊 */
-body[data-glass="0"] .surface::before {
-  filter: none;
 }
 
 /* 颗粒：让半透明读起来像雾面而不是塑料 */
@@ -2148,10 +2183,11 @@ body[data-material="dusk"],
 
 /* 暮色的膜已经把底图压下去了，这里只降一点饱和度让颜色别抢字。
    底图铺在 .surface::before 上：收纳面板看全局，卡片看自己的材质。
-   blur 必须跟着一起写：filter 是整体替换，只写 saturate 会把模糊干掉。 */
+   模糊已经在后端做完，这里只剩调色——别再写 blur()，那会把这一层变成
+   画到卡片外面去的合成层，顶边残影就会回来。 */
 body[data-material="dusk"] .panel::before,
 .card[data-material="dusk"]::before {
-  filter: blur(var(--glass-blur, 39px)) saturate(0.7);
+  filter: saturate(0.7);
 }
 
 body[data-material="dusk"] .panel,
@@ -2197,10 +2233,10 @@ body[data-tone="dark"][data-material="glass"] .panel {
 }
 
 /* 深模式下玻璃层铺的是真实底图——再压一点亮度，保持和深膜之间的层次。
-   同样必须带上 blur：这条规则比 .surface::before 更具体，漏掉就把模糊抵消了。 */
+   只调色，不碰模糊（模糊挪去后端了，见 .surface::before 的注释）。 */
 body[data-tone="dark"] .card[data-material="glass"]::before,
 body[data-tone="dark"][data-material="glass"] .panel::before {
-  filter: blur(var(--glass-blur, 39px)) brightness(0.82) saturate(0.88);
+  filter: brightness(0.82) saturate(0.88);
 }
 
 .cell.empty {

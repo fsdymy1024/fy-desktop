@@ -30,10 +30,20 @@ pub struct HitState {
     pub applied: Option<Vec<[i32; 4]>>,
     /// 前端强制接管（拖拽、编辑、组件库打开时）
     pub force: bool,
-    /// 托盘菜单的矩形（物理像素）。Some 时后台轮询全局左键，
+    /// 这次 force 是不是「一次性拖拽」（拖卡片、拖面板、拉角），不含编辑态。
+    /// 拖拽靠前端 pointerup 复位；拖到窗口外松手时事件可能收不到，
+    /// 窗口就会一直整屏接管鼠标，桌面看着像卡死。后台线程按这个标记做超时回落。
+    pub drag: bool,
+    /// 左键已经抬起、但 drag 还没复位的时刻，用来给回落计时
+    pub drag_released: Option<std::time::Instant>,
+    /// 当前浮层菜单的矩形（物理像素）。Some 时后台轮询全局左键，
     /// 落在它外面就推 `menu:outside` 让前端收起菜单——
     /// 点在别的应用或任务栏上时，我们的窗口根本收不到事件，只能靠后端。
     pub menu: Option<[f64; 4]>,
+    /// `menu` 用的是屏幕坐标还是主窗口内坐标。
+    /// 桌面卡片菜单由 getBoundingClientRect 上报（窗口内），托盘菜单住在独立小窗、
+    /// 上报屏幕坐标；主窗口被 TOP_CUT 挪出屏幕后两者差一个原点，不能混着比。
+    pub menu_screen: bool,
     /// 菜单刚弹出的那一拍左键可能还按着（托盘那一下），
     /// 等看到一次「抬起」再开始判「按下」，否则菜单会立刻被自己关掉。
     pub menu_armed: bool,
@@ -47,6 +57,11 @@ pub struct HitState {
 /// 所以命令里同时存一份，页面启动时通过 `hub_boot` 取走。
 #[derive(Default)]
 pub struct HubPending(pub Mutex<Option<serde_json::Value>>);
+
+/// 独立弹窗小窗还没加载完时攒下的意图。
+/// 和控制中心分开：桌面上点出来的框不等 hub 的 WebView，窗口自己启动后取走。
+#[derive(Default)]
+pub struct DlgPending(pub Mutex<Option<serde_json::Value>>);
 
 pub struct AppState {
     pub cfg: Mutex<Config>,

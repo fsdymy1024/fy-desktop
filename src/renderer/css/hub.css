@@ -1226,10 +1226,8 @@ body[data-page="about"] .page-about {
   padding: 24px;
 }
 
-/* 桌面点出来的「天气地区 / 分组」：只要那个小框，主界面不跟着出现。
-   窗口尺寸和位置都不动（改了会跳），所以这里的 .app 退化成一块透明画布，
-   标题栏 + 侧栏 + 内容整块藏起来，遮罩也透明，
-   否则会看到一整块深色背景铺在桌面上。 */
+/* 保留给旧调试入口：桌面卡片上真正的弹窗现在在独立小窗（dialog.html）里，
+   控制中心不再跟随弹出。这里只把历史遗留的 compact 形态收成透明画布。 */
 body[data-compact] .app {
   background: transparent;
   border: 0;
@@ -1239,11 +1237,6 @@ body[data-compact] .app {
 body[data-compact] .tb,
 body[data-compact] .body {
   display: none;
-}
-
-/* 紧凑弹窗的抓手：拖这一行等于拖窗口（逻辑见 hub.js 的 bindEvents） */
-body[data-compact] .dlg-head {
-  cursor: move;
 }
 
 body[data-compact] .layer {
@@ -1278,6 +1271,8 @@ body[data-mat="solid"] .dlg {
   gap: 10px;
   padding: 14px 15px 11px;
   border-bottom: 1px solid var(--line);
+  /* 标题行是抓手（见 hub.js 的 startDragging）；按钮自带 pointer 覆盖 */
+  cursor: move;
 }
 
 .dlg-head h3 {
@@ -1325,6 +1320,16 @@ body[data-mat="solid"] .dlg {
 .dlg-row {
   display: flex;
   gap: 8px;
+}
+
+/* 分组命名：取消 / 保存跟输入框同一行 */
+.grp-row {
+  align-items: center;
+}
+
+.grp-row .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .dlg-input {

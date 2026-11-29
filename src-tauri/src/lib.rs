@@ -84,7 +84,9 @@ pub fn run() {
         return;
     }
 
-    let builder = tauri::Builder::default().manage(state::HubPending::default());
+    let builder = tauri::Builder::default()
+        .manage(state::HubPending::default())
+        .manage(state::DlgPending::default());
 
     builder
         .invoke_handler(tauri::generate_handler![
@@ -92,6 +94,11 @@ pub fn run() {
             commands::hub_boot,
             commands::open_hub,
             commands::hide_hub,
+            commands::hub_minimize,
+            commands::dlg_boot,
+            commands::dlg_config,
+            commands::dlg_fit,
+            commands::dlg_hide,
             commands::hub_log,
             commands::hub_action,
             commands::ui_ready,
@@ -145,7 +152,7 @@ pub fn run() {
             // 先把三个窗口的标题栏样式摘干净（见 window::strip_caption）。
             // 必须赶在第一次裁区域之前做：decorations:false 并没有真的去掉
             // WS_CAPTION，窗口一激活标题栏就会从区域矩形顶上露成一条白条。
-            for label in ["main", "hub", "traypop"] {
+            for label in ["main", "hub", "traypop", "dlg"] {
                 if let Some(w) = app.get_webview_window(label) {
                     window::strip_caption(commands::hwnd_of(&w));
                 }
@@ -170,6 +177,29 @@ pub fn run() {
             // 桌面上什么都没有，连「程序崩了」都判断不出来。
             window::show_no_activate(commands::hwnd_of(&win));
 
+            // fill_screen 的 set_position / set_size 和 show 都会让 tao 按
+            // window_state 重算一遍窗口样式；万一 caption 被这一次重算带回来
+            // （表现就是「点组件顶边又冒白条、拖动后更明显」），这里再幂等地摘一次。
+            // 样式已经干净时只是 GetWindowLongPtr 后立刻返回，不会碰窗口。
+            for label in ["main", "hub", "traypop", "dlg"] {
+                if let Some(w) = app.get_webview_window(label) {
+                    let hwnd = commands::hwnd_of(&w);
+                    window::strip_caption(hwnd);
+                    // 控制中心 / 托盘菜单有同一套 DWM 底纹：顶部一条 30px 的浅蓝标题栏
+                    // （写着 "fy-desktop 控制中心"）+ 四周 7px 边框。它们的内容一透明
+                    // （紧凑模式的天气 / 重命名弹层、面板自己的圆角切口）那片白底就露出来。
+                    // 这两扇窗创建时 visible:false，还没被 DWM 建过帧，趁现在把
+                    // 「非客户区不渲染 + 零边距」压进去，首次显示时就不该再画。
+                    if label != "main" {
+                        window::strip_dwm_frame(hwnd, true);
+                    }
+                }
+            }
+
+            // 顶上那条白条的实测入口：三个矩形（窗口 / 客户区 / WebView2）写进日志。
+            // 只在内容变化时写，所以激活、拖拽处都可以调（见 window::dump_frames）。
+            window::dump_frames(commands::hwnd_of(&win), "启动");
+
             // FY_TRACE=1：每 500ms 采样一次可见性，用来定位「窗口被谁藏起来了」
             if std::env::var("FY_TRACE").is_ok() {
                 let hwnd = commands::hwnd_of(&win);
@@ -187,7 +217,9 @@ pub fn run() {
             let scale_factor = win.scale_factor().unwrap_or(1.0);
             let phys = win.inner_size()?;
             let css_w = phys.width as f64 / scale_factor;
-            let css_h = phys.height as f64 / scale_factor;
+            // 窗口比屏幕高出 window::TOP_CUT（那一段是挪到屏幕外的系统标题栏），
+            // 设计画布要按**屏幕**算，否则玻璃底图会被纵向拉长 1% 而错位。
+            let css_h = (phys.height as f64 - window::top_cut() as f64) / scale_factor;
             let auto_ui = (css_w / 1920.0).clamp(1.0, 2.0);
             let auto_design = (css_w / auto_ui, css_h / auto_ui);
 
@@ -320,9 +352,36 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|win, event| {
+            // 窗口被激活时 DWM 会按「激活态」重新渲染一遍非客户区，标题栏就是从
+            // 区域顶边冒出来的那条白条的根源（见 window::strip_dwm_frame 的注释）。
+            // 每次激活都再压一遍，幂等：只是三个 DwmSetWindowAttribute，不写日志。
+            //
+            // 失活同样要压：用户反馈「刚启动没有，点一下桌面就出来」——点桌面正是
+            // 本窗口失活的那一刻，DWM 会按「非激活态」再画一帧。实测那条浅蓝色
+            // （167,192,224）只出现在窗口顶部 22px，同一张卡片的底角是干净的，
+            // 所以它画在我们的客户区边缘之上/之下，不在卡片里。
+            if let tauri::WindowEvent::Focused(on) = event {
+                #[cfg(windows)]
+                if let Ok(h) = win.hwnd() {
+                    window::reassert_dwm_frame(h.0 as isize);
+                    window::dump_frames(h.0 as isize, if *on { "激活" } else { "失活" });
+                }
+            }
+
             // Win+D / 显示桌面 会把窗口最小化，桌面层必须立刻回来
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                // 侧窗藏起来要用 Win32：tao 的 hide() 会重写整份窗口样式（标题栏回填），
+                // 见 window::show_and_activate 的注释。
+                #[cfg(windows)]
+                {
+                    if win.label() == "main" {
+                        let _ = win.hide();
+                    } else if let Ok(h) = win.hwnd() {
+                        window::hide_window(h.0 as isize);
+                    }
+                }
+                #[cfg(not(windows))]
                 let _ = win.hide();
             }
         })
