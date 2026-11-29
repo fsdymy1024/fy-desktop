@@ -1,6 +1,6 @@
 # fy-desktop 设计文档
 
-> 版本：v1.5.1 ｜ 最后更新：2026-11-29
+> 版本：v1.5.2 ｜ 最后更新：2026-11-30
 >
 > 对应实现：Rust 1.77+ / Tauri v2 / 原生 ESM（无前端框架）
 >
@@ -350,6 +350,7 @@ v1.1 把 4.3.5 那三个浮层整体搬进独立的 `hub` 窗口。动机不是�
 | `label` | `hub` | 在 `tauri.conf.json` 里静态声明 |
 | `visible` | false | 启动即以隐藏状态建好，运行时只 `show` / `hide` |
 | `decorations` / `transparent` | false / true | 自绘标题栏与圆角，露出桌面 |
+| `noRedirectionBitmap` | true | 创建期走 WebView2 alpha 合成，圆角切口不露白底 |
 | `alwaysOnBottom` | false | 普通窗口，该在前台就在前台 |
 | `skipTaskbar` | false | 控制中心要有任务栏按钮 |
 
@@ -464,6 +465,7 @@ v1.1 把 4.3.5 那三个浮层整体搬进独立的 `hub` 窗口。动机不是�
 | 属性 | 值 | 原因 |
 | --- | --- | --- |
 | `transparent` | true | 要露出壁纸 |
+| `noRedirectionBitmap` | true | WebView2 alpha 合成，贴顶卡片不再露系统标题栏 |
 | `decorations` | false | 无边框 |
 | `skipTaskbar` | true | 桌面常驻，不占任务栏 |
 | `alwaysOnBottom` | true | 在桌面层之下，不挡图标与右键菜单 |
@@ -476,8 +478,9 @@ v1.1 把 4.3.5 那三个浮层整体搬进独立的 `hub` 窗口。动机不是�
 
 > **`decorations: false` 不等于「没有标题栏」**：实测窗口样式仍是 `0x14CB0000`
 > （`WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`），就是「有完整标题栏、
-> 只是拉不动边框」。启动时统一过一遍 `window::strip_caption()`，清掉 caption 一族样式
-> 并补 `WS_POPUP`——`main` / `hub` / `traypop` 三个窗口都做，详见 9.41。
+> 只是拉不动边框」。四扇窗口都在创建期启用 `noRedirectionBitmap`；启动时再统一过一遍
+> `window::strip_caption()` 清掉 caption 一族样式并补 `WS_POPUP`，覆盖
+> `main` / `hub` / `traypop` / `dlg`，详见 9.41。
 
 启动链路：`setup` → 铺满主屏 → `exclude_from_capture` → 建托盘 → 起采样 → 保持隐藏；
 前端 `boot()` 拿配置/布局/玻璃 → 渲染 → `ui_ready` → 后端 `show()` + `SW_SHOWNOACTIVATE`。
@@ -838,11 +841,14 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
     排查三件套：抓屏取像素比对（正常 `48,62,84`，出白条时 `91,108,132`，圆角缺口处
     直接是纯白）；`RedrawWindow(RDW_INVALIDATE|RDW_NOERASE|RDW_UPDATENOW)` 之后
     白条消失（证明是「画上去没被抹掉」而不是布局错）；`GetWindowLongPtr(GWL_STYLE)`
-    打印样式，一眼看穿。修法是启动时 `strip_caption()`：清 caption 一族样式、
-    补 `WS_POPUP`、`SWP_FRAMECHANGED` 重算非客户区，`main` / `hub` / `traypop`
-    都得做（`hub` 一样带 caption，激活时也会在自己顶上露白条）。
-    顺手的好处：屏幕最上面那约 23 CSS px 从「标题栏」变回客户区，点那里不会再
-    拖动 / 激活窗口。
+    打印样式，一眼看穿。`strip_caption()`（清 caption 一族样式、补 `WS_POPUP`、
+    `SWP_FRAMECHANGED`）只能压住运行时样式回填，消不掉 DWM 在 `CreateWindowEx`
+    时烘焙的那条标题栏。早期版本因此把整扇主窗口上移、渲染层再同步下移，
+    代价是所有屏幕 / 窗口 / 热区坐标都要补偿。v1.5.2 改为创建期启用
+    `noRedirectionBitmap`，让 WebView2 走 alpha 合成，标题栏从根上不生成，
+    `TOP_CUT` 坐标绕行随之移除；侧窗再配 `WM_NCCALCSIZE` 接管，圆角切口直接
+    透出桌面。顺手的好处：屏幕最上面那约 23 CSS px 从「标题栏」变回客户区，
+    点那里不会再拖动 / 激活窗口。
 
 ## 10. 后续路线
 
@@ -855,3 +861,4 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
 | v1.4.0 | 系统入口白名单与 10 常用位、可拖动的全部入口浮层、卡片顶部拖拽条、控制中心「系统入口 / 使用文档」两页、移除「调整布局」入口 |
 | v1.5.0 | 五档圆角风格、控制中心新增「设置」页并重组「外观与行为」、配置新增 `corners` |
 | v1.5.1 | 收纳面板宽度 = 两张中号 + 一条缝（426）、每排 6 个、配置版本升到 6 |
+| v1.5.2 | 四窗创建期 alpha 合成，移除 `TOP_CUT` 坐标绕行；圆角切口不再露白底 / 黑底 / 暗边 |

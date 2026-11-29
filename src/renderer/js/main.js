@@ -75,8 +75,6 @@ async function boot() {
   S.shotMode = !!b.shot;
   S.palette = Array.isArray(b.palette) ? b.palette : [];
   S.launcherEntries = Array.isArray(b.launcher_entries) ? b.launcher_entries : [];
-  // 窗口顶边被后端挪到屏幕外多少（物理像素，见 window::TOP_CUT）。
-  S.cut = b.cut || 0;
 
   layoutStage();
   applyMaterial();
@@ -137,10 +135,7 @@ function layoutStage() {
   const stage = $('#stage');
   stage.style.width = `${S.design.w}px`;
   stage.style.height = `${S.design.h}px`;
-  // 窗口比屏幕高出 S.cut：整块舞台下移同样距离，卡片在屏幕上的位置才不变。
-  // translate 写在 scale 左边——变换从右往左作用，所以这一下是平移 S.cut 个
-  // **CSS 像素**（不跟着缩放走），正好对上后端挪出去的物理像素 S.cut/dpr。
-  stage.style.transform = `translate(0px, ${(S.cut || 0) / dpr()}px) scale(${S.scale})`;
+  stage.style.transform = `scale(${S.scale})`;
   document.documentElement.style.setProperty('--shot-w', `${S.design.w}px`);
   document.documentElement.style.setProperty('--shot-h', `${S.design.h}px`);
 }
@@ -1376,10 +1371,9 @@ function applyScale(scale) {
 
   S.cfg.scale = v;
   S.scale = ui;
-  // 设计画布 = 屏幕，不是窗口：窗口顶上多出的 S.cut 是屏幕外的系统标题栏。
   S.design = {
     w: window.innerWidth / ui,
-    h: (window.innerHeight - (S.cut || 0) / dpr()) / ui,
+    h: window.innerHeight / ui,
   };
 
   const o = S.cfg.organizer;

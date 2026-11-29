@@ -215,15 +215,13 @@ pub fn run() {
                 });
             }
 
-            // 设计坐标系 = 窗口 CSS 尺寸 / 缩放。
+            // 设计坐标系 = 窗口 CSS 尺寸 / 缩放（窗口现在正好铺满主屏）。
             // 4K 屏上按 1920 设计稿直接画，字会小得像贴纸，所以先放大一档。
             // cfg.scale > 0 表示用户在控制中心里手动固定了缩放，优先级高于自动值。
             let scale_factor = win.scale_factor().unwrap_or(1.0);
             let phys = win.inner_size()?;
             let css_w = phys.width as f64 / scale_factor;
-            // 窗口比屏幕高出 window::TOP_CUT（那一段是挪到屏幕外的系统标题栏），
-            // 设计画布要按**屏幕**算，否则玻璃底图会被纵向拉长 1% 而错位。
-            let css_h = (phys.height as f64 - window::top_cut() as f64) / scale_factor;
+            let css_h = phys.height as f64 / scale_factor;
             let auto_ui = (css_w / 1920.0).clamp(1.0, 2.0);
             let auto_design = (css_w / auto_ui, css_h / auto_ui);
 

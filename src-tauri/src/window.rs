@@ -22,55 +22,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
 
-/// 窗口顶部要让给系统标题栏的高度（物理像素）。
+/// 早期版本把主窗口整体上移、渲染层同步下移，用来把 DWM 在创建时烘焙的标题栏挪出屏幕。
+/// 现在主窗口和侧窗一样在 `tauri.conf.json` 里启用了 `noRedirectionBitmap`，
+/// WebView2 走 alpha 合成，那条标题栏不再生成，`TOP_CUT` 坐标绕行已整体移除。
+/// `fill_screen` 现在直接用主屏原点和尺寸铺满整屏。
 ///
-/// **卡片顶边那条浅色横杠，就是 DWM 给这扇窗画的标题栏**，实测（2026-11-29 23:23
-/// 的原生像素截图，`FY_REGION_OFF=1` 让窗口铺满后整条带子就整条露出来了）：
-/// 窗口顶部 23px 是 Mica 浅蓝 `(154,181,210)`，左上角还写着窗口标题 "fy-desktop"，
-/// 高度正好等于 `SM_CYCAPTION`(23)；卡片顶边线只有 `(90,105,129)`，圆角切口里
-/// 却被填成 `(197,215,235)` —— 带子在卡片之下、窗口之上，只有圆角切开的那一小块
-/// 能看见。窗口裁成组件矩形之后，它只在卡片顶边的两个圆角处露出一点，
-/// 看起来就是「圆角处渗出来的白条」。
-///
-/// 为什么关不掉：`WS_CAPTION` 摘了（风格实测 0x94000000 = POPUP|VISIBLE|CLIPSIBLINGS）、
-/// `DWMWA_NCRENDERING_POLICY=DISABLED`、`DwmExtendFrameIntoClientArea(0,0,0,0)`、
-/// `DWMWA_SYSTEMBACKDROP_TYPE=NONE`、`DWMWA_BORDER_COLOR=NONE` 全部返回 Ok，
-/// 也都用 `SWP_FRAMECHANGED` 重算了框，带子**照样在**（DWM 在窗口创建时按带标题栏
-/// 的样子建过一帧，之后不再重建）。
-///
-/// 既然杀不掉，就把它挪出屏幕：窗口整体上移 TOP_CUT，渲染层再同步下移 TOP_CUT
-/// （`#stage` 的 translate + 设计画布高度），卡片在屏幕上的位置一个像素都不动，
-/// 而那条标题栏落在屏幕顶边之外。`FY_NOCUT=1` 可以关掉这一档做对照。
-///
-/// **和分辨率 / 缩放的关系**：这里用的是物理像素，而系统标题栏在放大显示时
-/// 会跟着 DPI 长高（`SM_CYCAPTION` 按 `MulDiv(23, dpi, 96)` 缩放：100% → 23，
-/// 125% → 29，150% → 35，200% → 46）。所以不能写死 26，否则在 150% 缩放的机器
-/// 上带子还会剩 9px 露在屏幕顶边。真实值由 `measure_cut` 按主屏缩放算出来，
-/// 再留 4px 余量。多切一点是安全的：多出来的那段在屏幕外，也不在窗口区域里。
-pub const TOP_CUT_MIN: i32 = 26;
-
-/// 系统标题栏在当前主屏缩放下的高度（物理像素），`SM_CYCAPTION` 在 96dpi 是 23。
-/// 和系统一样按 DPI 等比换算，不额外依赖 `Win32_UI_HiDpi` 特性里的
-/// `GetSystemMetricsForDpi`（为了这一个数让整个 windows crate 多编一遍不值）。
-fn caption_height(win: &WebviewWindow) -> i32 {
-    let scale = win
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .map(|m| m.scale_factor())
-        .or_else(|| win.scale_factor().ok())
-        .unwrap_or(1.0);
-    (23.0 * scale).ceil() as i32
-}
-
-/// 实际要上移多少（`FY_NOCUT=1` 时给 0，用于对照实验），由 `fill_screen` 算好存下。
-static TOP_CUT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(TOP_CUT_MIN);
-
-/// 已经定下来的上移量（`boot` 命令和设计画布计算都读这个，保证三处一致）。
-pub fn top_cut() -> i32 {
-    TOP_CUT.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// 铺满整个屏幕（含任务栏区域）。坐标与抓屏底图完全对齐，
 /// 毛玻璃才能一像素不差地贴到桌面内容上。
 pub fn fill_screen(win: &WebviewWindow) -> tauri::Result<()> {
@@ -82,20 +38,8 @@ pub fn fill_screen(win: &WebviewWindow) -> tauri::Result<()> {
     };
     let pos = monitor.position();
     let size = monitor.size();
-    // 顶边挪到屏幕外 cut 个像素，窗口相应长高 cut —— 底部仍然铺满。
-    // 渲染层会把内容整体下移同样的距离（见 main.js 的 layoutStage / applyScale），
-    // 所以卡片在屏幕上的位置不变。cut 按主屏缩放算，别的分辨率/DPI 也成立。
-    let cut = if std::env::var_os("FY_NOCUT").is_some() {
-        0
-    } else {
-        (caption_height(win) + 4).max(TOP_CUT_MIN)
-    };
-    TOP_CUT.store(cut, std::sync::atomic::Ordering::Relaxed);
-    win.set_position(PhysicalPosition::new(pos.x, pos.y - cut))?;
-    win.set_size(PhysicalSize::new(
-        size.width,
-        (size.height as i32 + cut).max(0) as u32,
-    ))?;
+    win.set_position(PhysicalPosition::new(pos.x, pos.y))?;
+    win.set_size(PhysicalSize::new(size.width, size.height))?;
     Ok(())
 }
 
@@ -166,7 +110,7 @@ pub fn spawn_hit_guard(app: AppHandle) {
             }
 
             // 菜单有两种坐标系：主窗口里的卡片菜单按 getBoundingClientRect 上报（窗口内），
-            // 托盘菜单住在独立小窗里、上报屏幕坐标。主窗口被 TOP_CUT 挪出屏幕后原点不再是 0，
+            // 托盘菜单住在独立小窗里、上报屏幕坐标。主窗口原点未必是屏幕原点（多屏时更明显），
             // 两种光标都要留着，按 HitState::menu_screen 选一种去比。
             #[cfg(windows)]
             let cursors = {
@@ -307,9 +251,9 @@ pub fn hide_window(_hwnd: isize) {}
 /// 让样式在「已摘干净」和「带标题栏」之间来回跳，白白引起 DWM 重算和闪烁。
 /// 但**这并不能消掉那条浅蓝带子**：实测控制中心 `visible:false`、第一次显示时样式
 /// 已经是 `WS_POPUP`，带子照样在，还带着窗口标题文字 —— DWM 是在 `CreateWindowEx`
-/// 那一刻按 styles 建好帧的，之后改样式/改 DWM 属性都换不掉（见 `TOP_CUT` 的注释）。
-/// 对浮动的侧窗，解法是别露出那一块：窗口尺寸贴合内容、让不透明内容盖住它
-/// （托盘菜单和独立弹窗小窗都是这么做的），或者像主窗口那样把它挪出屏幕。
+/// 那一刻按 styles 建好帧的，之后改样式/改 DWM 属性都换不掉。
+/// 真正的解法是创建期启用 `noRedirectionBitmap`，让 WebView2 走 alpha 合成；
+/// 侧窗再用 `make_client_full` 接管 `WM_NCCALCSIZE`，从根上不生成那条标题栏。
 ///
 /// 代价：tao 那边的 VISIBLE / MINIMIZED 标志永远停在 false，判断可见性必须用
 /// `is_visible()`（它查的是 `IsWindowVisible`），最小化也要走 `minimize_window`。
@@ -1126,9 +1070,7 @@ pub fn apply_window_region(app: &AppHandle, state: &AppState) {
             .and_then(|v| v.trim().parse::<i32>().ok())
             .unwrap_or(0);
         // 前端报上来的矩形是**窗口内**物理坐标（getBoundingClientRect × dpr），
-        // 不是屏幕坐标。窗口顶边被挪到屏幕外 TOP_CUT 之后原点不再是 (0,0)，
-        // 这里若再减一遍原点，整片区域会跟着窗口一起偏 26px（卡片顶边被切掉、
-        // 卡片下面多出 26px 桌面）。所以要传零原点。
+        // 窗口区域 API 也按窗口内坐标收矩形，所以这里传零原点，不再做屏幕坐标换算。
         let list: Vec<[i32; 4]> = window_rects(&rects, (0, 0), size, pad)
             .into_iter()
             .filter_map(|r| {

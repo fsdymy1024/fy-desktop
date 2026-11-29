@@ -25,9 +25,6 @@ pub struct Boot {
     pub shot: bool,
     /// 调试：启动后自动打开某个弹层（FY_UI=place|group），配合截图核对用
     pub uitest: String,
-    /// 窗口顶边被挪到屏幕外的物理像素数（见 window::TOP_CUT）。
-    /// 渲染层要把 #stage 下移同样的距离、设计画布按屏幕算，卡片才不动。
-    pub cut: i32,
 }
 
 #[tauri::command]
@@ -49,7 +46,6 @@ pub fn boot(state: State<'_, AppState>) -> Boot {
         launcher_entries: crate::launcher::entries(),
         shot: std::env::var("FY_SHOT").is_ok(),
         uitest: std::env::var("FY_UI").unwrap_or_default(),
-        cut: crate::window::top_cut(),
     }
 }
 
@@ -786,7 +782,7 @@ pub fn traypop_show(
         let mut hs = crate::state::lock(&state.hit);
         hs.menu = rect;
         // traymenu.js 传的是屏幕物理像素（独立小窗自己的 x/y + 菜单尺寸），
-        // 不能拿主窗口原点换算；主窗口被 TOP_CUT 挪走后两者差一个原点。
+        // 不能拿主窗口内坐标换算；两套坐标系要按 menu_screen 分开判。
         hs.menu_screen = true;
         hs.menu_armed = false;
         hs.last_down = false;
