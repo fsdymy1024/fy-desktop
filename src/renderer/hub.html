@@ -34,19 +34,23 @@
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
           添加组件
         </button>
-
-        <div class="navlab">应用</div>
-        <button class="nav" data-view="settings">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 5h10M3 8h7M3 11h5"/><circle cx="12.5" cy="11" r="1.6"/></svg>
-          外观与行为
-        </button>
         <button class="nav" data-view="groups">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 5.5v7h11v-7"/><path d="M2 5.5l1.6-2h3l1 1.4h5.3l1.1 1.6"/></svg>
           收纳文件夹<span class="badge" id="nav-groups">0</span>
         </button>
+        <button class="nav" data-view="weather">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="5.8" cy="5.8" r="2.3"/><path d="M5.8 1.6v1.2M1.6 5.8h1.2M8.8 2.8l-.8.8M8.8 8.8l-.8-.8"/><path d="M8.4 13.2a2.4 2.4 0 0 1 .4-4.7 3 3 0 0 1 5.7.7 2 2 0 0 1-.3 4z"/></svg>
+          天气地区<span class="badge" id="nav-weather">0</span>
+        </button>
+
+        <div class="navlab">应用</div>
         <button class="nav" data-view="launcher">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 3.5h4v4H3zM9 3.5h4v4H9zM3 9.5h4v3H3zM9 9.5h4v3H9z"/></svg>
           系统入口
+        </button>
+        <button class="nav" data-view="perf">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.2 11.5a6 6 0 1 1 11.6 0"/><path d="M8 10.8l3-3.3"/><circle cx="8" cy="11" r=".9" fill="currentColor" stroke="none"/></svg>
+          游戏性能
         </button>
         <button class="nav" data-view="docs">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3M6 8h4M6 10.5h4"/></svg>
@@ -121,54 +125,51 @@
           </div>
         </section>
 
-        <!-- ========== 外观与行为 ========== -->
-        <section class="page page-settings">
+        <!-- ========== 设置 ========== -->
+        <section class="page page-prefs">
           <div class="head">
             <div>
-              <h2>外观与行为</h2>
-              <p>材质、圆角、缩放一改，桌面卡片、收纳面板、这个窗口会一起变。</p>
+              <h2>设置</h2>
+              <p>外观与维护都在这里；改动即时生效，不需要重启。</p>
             </div>
           </div>
           <div class="scroll settings">
             <div class="setcard">
-              <div class="sc-head"><b>天气地区</b><em>双击桌面天气卡也能改</em></div>
-              <div class="srow2">
-                <div class="lab" id="weather-lab">读取中…</div>
-                <div class="right"><button class="btn sm" data-act="weather">修改…</button></div>
+              <div class="sc-head"><b>材质</b><em>全局统一</em></div>
+              <div class="matlist" id="matlist"></div>
+            </div>
+
+            <div class="setcard">
+              <div class="sc-head"><b>圆角风格</b><em>立即生效</em></div>
+              <div class="srow2 wide">
+                <div class="lab">连续曲率<small>按钮、开关、圆点保持普通圆角</small></div>
+                <div class="right"><div class="seg grow" id="cornerseg"></div></div>
+              </div>
+              <div class="sc-note" id="corners-note"></div>
+            </div>
+
+            <div class="setcard">
+              <div class="sc-head"><b>桌面</b><em>改动立即生效</em></div>
+              <div class="srow2 oneline">
+                <div class="lab">界面缩放<small>按屏宽自动</small></div>
+                <div class="right"><div class="seg" id="scaleseg"></div></div>
+              </div>
+              <div class="srow2 oneline">
+                <div class="lab">时钟显示秒<small>关掉后字号放大一档</small></div>
+                <div class="right"><span class="switch" data-switch="show_seconds" role="switch" tabindex="0" aria-label="时钟显示秒"></span></div>
               </div>
             </div>
 
-            <div class="cols">
-              <div>
-                <div class="setcard">
-                  <div class="sc-head"><b>材质</b><em>全局统一</em></div>
-                  <div class="matlist" id="matlist"></div>
+            <div class="setcard">
+              <div class="sc-head"><b>维护</b><em>一般不用动</em></div>
+              <div class="maint">
+                <div class="srow2 oneline">
+                  <div class="lab">桌面底图<small>换壁纸后重抓一次</small></div>
+                  <div class="right"><button class="btn sm" data-act="refresh-glass">刷新</button></div>
                 </div>
-                <div class="setcard">
-                  <div class="sc-head"><b>圆角风格</b><em>立即生效</em></div>
-                  <div class="srow2">
-                    <div class="lab">连续曲率<small>按钮、开关、圆点保持普通圆角</small></div>
-                    <div class="right"><div class="seg" id="cornerseg"></div></div>
-                  </div>
-                  <div class="hintline" id="corners-note"></div>
-                </div>
-              </div>
-
-              <div>
-                <div class="setcard">
-                  <div class="sc-head"><b>桌面</b><em>改动立即生效</em></div>
-                  <div class="srow2">
-                    <div class="lab">界面缩放<small>按屏宽自动</small></div>
-                    <div class="right"><div class="seg" id="scaleseg"></div></div>
-                  </div>
-                  <div class="srow2">
-                    <div class="lab">显示图标标签<small>格子里的文件名</small></div>
-                    <div class="right"><span class="switch" data-switch="show_labels" role="switch" tabindex="0" aria-label="显示图标标签"></span></div>
-                  </div>
-                  <div class="srow2">
-                    <div class="lab">时钟显示秒<small>关掉后字号放大一档</small></div>
-                    <div class="right"><span class="switch" data-switch="show_seconds" role="switch" tabindex="0" aria-label="时钟显示秒"></span></div>
-                  </div>
+                <div class="srow2 oneline">
+                  <div class="lab">配置文件<small>config.json 与日志</small></div>
+                  <div class="right"><button class="btn sm" data-act="config-dir">打开目录</button></div>
                 </div>
               </div>
             </div>
@@ -180,46 +181,25 @@
           </div>
         </section>
 
-        <!-- ========== 设置 ========== -->
-        <section class="page page-prefs">
+        <!-- ========== 天气地区 ========== -->
+        <section class="page page-weather">
           <div class="head">
             <div>
-              <h2>设置</h2>
-              <p>启动、更新与维护相关的本机设置。</p>
+              <h2>天气地区</h2>
+              <p>一个地区对应一份天气数据；桌面上的多张天气卡可以各用各的地区。</p>
+            </div>
+            <div class="acts">
+              <button class="btn primary" data-act="weather-add">＋ 添加地区</button>
             </div>
           </div>
           <div class="scroll settings">
-            <div class="cols">
-              <div>
-                <div class="setcard">
-                  <div class="sc-head"><b>启动与更新</b><em>只写 HKCU</em></div>
-                  <div class="srow2">
-                    <div class="lab">开机自启<small>登录后自动回到桌面</small></div>
-                    <div class="right"><span class="switch" data-switch="autostart" role="switch" tabindex="0" aria-label="开机自启"></span></div>
-                  </div>
-                  <div class="srow2">
-                    <div class="lab">自动检查更新<small>发现新版本只提示一句</small></div>
-                    <div class="right"><span class="switch" data-switch="auto_update" role="switch" tabindex="0" aria-label="自动检查更新"></span></div>
-                  </div>
-                </div>
-              </div>
-              <div>
-                <div class="setcard">
-                  <div class="sc-head"><b>维护</b><em>一般不用动</em></div>
-                  <div class="srow2">
-                    <div class="lab">桌面底图<small>换壁纸后重抓一次</small></div>
-                    <div class="right"><button class="btn sm" data-act="refresh-glass">刷新</button></div>
-                  </div>
-                  <div class="srow2">
-                    <div class="lab">配置文件<small>config.json 与日志</small></div>
-                    <div class="right"><button class="btn sm" data-act="config-dir">打开目录</button></div>
-                  </div>
-                </div>
-              </div>
+            <div class="setcard">
+              <div class="sc-head"><b>已添加的地区</b><em id="weather-count">—</em></div>
+              <div id="weather-list"></div>
             </div>
             <div class="hintline">
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 7.4v3.4M8 5.2v.2" stroke-linecap="round"/></svg>
-              这些设置只影响本机行为，不会改动桌面外观。
+              在「我的组件」点天气卡的「切换地区」，或直接双击桌面上的天气卡，即可给每张卡单独选地区；删掉某个地区后，用它的卡会自动回到第一个地区。
             </div>
           </div>
         </section>
@@ -251,6 +231,73 @@
           </div>
         </section>
 
+        <!-- ========== 游戏性能 ========== -->
+        <section class="page page-perf">
+          <div class="head">
+            <div>
+              <h2>游戏性能</h2>
+              <p>监控 CPU / 内存 / 硬盘 / 网络 / 显卡等指标。游戏模式会把监控面板置顶，全屏游戏时也不会被盖住。</p>
+            </div>
+            <div class="acts">
+              <span class="chip" id="perf-status">未授权 · 部分指标显示 N/A</span>
+            </div>
+          </div>
+          <div class="scroll settings">
+            <div class="setcard">
+              <div class="sc-head"><b>运行模式</b><em>切换即时生效</em></div>
+              <div class="perf-modes" id="perf-modes">
+                <button class="perf-mode on" data-perf-mode="desktop" type="button">
+                  <span class="pm-ico">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M6 13.5h4M8 11v2.5"/></svg>
+                  </span>
+                  <span class="pm-txt"><b>桌面模式</b><small>在控制中心查看，不显示 FPS，不置顶</small></span>
+                  <span class="pm-dot"></span>
+                </button>
+                <button class="perf-mode" data-perf-mode="game" type="button">
+                  <span class="pm-ico">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5.5" width="12" height="7" rx="3.5"/><path d="M5 8v2.5M3.75 9.25h2.5"/><path d="M10.5 9h.01M12.5 10.5h.01" stroke-width="2"/></svg>
+                  </span>
+                  <span class="pm-txt"><b>游戏模式</b><small>强制置顶监控面板，全屏游戏不被覆盖，显示 FPS</small></span>
+                  <span class="pm-dot"></span>
+                </button>
+              </div>
+              <div class="perf-preview-wrap">
+                <div class="pp-head"><b>组件预览</b><em id="perf-picked-count">0 项</em></div>
+                <div class="perf-preview" id="perf-preview"></div>
+                <div class="pp-foot">
+                  <span class="pp-tip">按固定顺序横排展示 · 点击「实时指标」卡片可增删</span>
+                  <button class="pp-toggle" id="perf-add-desktop" data-act="perf-add-desktop" type="button" aria-pressed="false">
+                    <span class="ppt-label">添加到桌面</span><span class="switch"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setcard">
+              <div class="sc-head"><b>硬件传感器权限</b><em id="perf-admin-state">未获取 · 部分指标显示 N/A</em></div>
+              <div class="srow2">
+                <div class="lab">
+                  CPU 温度 / 硬盘温度 / GPU 使用率 / GPU 温度
+                  <small>这些指标需要管理员权限与厂商接口；未授权时以 N/A 占位。普通内存条通常没有温度传感器，内存温度始终为 N/A。</small>
+                </div>
+                <div class="right">
+                  <button class="btn primary" data-act="perf-admin" id="perf-admin-btn">获取管理员权限</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="setcard">
+              <div class="sc-head"><b>实时指标</b><em id="perf-mode-note">桌面模式 · 每秒刷新 · 点击卡片可加入预览</em></div>
+              <div class="perf-grid" id="perf-grid"></div>
+            </div>
+
+            <div class="hintline">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 7.4v3.4M8 5.2v.2" stroke-linecap="round"/></svg>
+              CPU / 内存 / 硬盘 / 网络使用系统采样；温度与 GPU 在授权后由提权助手读取，FPS 由 ETW 跟踪前景窗口的 Present 事件得出。
+            </div>
+          </div>
+        </section>
+
         <!-- ========== 使用文档 ========== -->
         <section class="page page-docs">
           <div class="head">
@@ -274,16 +321,34 @@
                 <ul>
                   <li><b>右键卡片</b><span>改尺寸、换材质、添加组件、移除组件都在这里。</span></li>
                   <li><b>单击打开</b><span>系统监视 / 网络 / 时钟卡片点一下，分别打开任务管理器 / 网络设置 / 时钟。</span></li>
-                  <li><b>双击天气</b><span>双击天气卡打开地区设置，搜索城市或区县后选中即生效。</span></li>
+                  <li><b>双击天气</b><span>双击天气卡打开地区选择，可给这张卡单独换地区；地区本身在「天气地区」页管理。</span></li>
                   <li><b>系统入口</b><span>点图标打开常用入口；卡片右上「›」展开全部，可搜索、按分类筛选。常用项在「系统入口」页改。</span></li>
                 </ul>
               </div>
+            </div>
+
+            <div class="setcard">
+              <div class="sc-head"><b>添加与外观</b><em>设置页与收纳页</em></div>
               <div class="doc-sec">
-                <h3>添加与外观</h3>
                 <ul>
                   <li><b>添加组件</b><span>控制中心 →「添加组件」，或右键卡片 →「添加组件」。按尺寸分组，点哪一档就加哪一档。</span></li>
-                  <li><b>材质</b><span>控制中心一改，所有卡片和面板一起变；右键单卡可临时覆盖，下次改全局会重新统一。</span></li>
-                  <li><b>其它设置</b><span>「外观与行为」里可调缩放、图标标签、时钟秒数，换壁纸后可刷新桌面底图。</span></li>
+                  <li><b>材质</b><span>「设置」页顶部的四张色卡（玻璃 / 暮色 / 石墨 / 色谱）点一下立即全局生效；右键单卡可临时覆盖，下次改全局会重新统一。</span></li>
+                  <li><b>圆角风格</b><span>「设置」页第二张卡五档任选（直角 / 小圆角 / 经典圆弧 / 柔和连续 / 苹果连续），桌面卡片、收纳面板和这个窗口一起变；小按钮、开关与圆点保持普通圆角。</span></li>
+                  <li><b>界面缩放</b><span>「设置 → 桌面」里选自动或固定倍率，桌面组件、收纳面板与控制中心同步缩放。</span></li>
+                  <li><b>图标标签</b><span>「收纳文件夹」页顶部的「图标标签」开关控制桌面图标和收纳格子里的文件名，关掉只隐藏文字，不影响文件。</span></li>
+                  <li><b>维护</b><span>「设置」最下面：换壁纸后点「刷新」重抓桌面底图；「打开目录」直达 <code>config.json</code> 与日志所在文件夹。</span></li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="setcard">
+              <div class="sc-head"><b>天气与性能</b><em>两块数据页</em></div>
+              <div class="doc-sec">
+                <ul>
+                  <li><b>天气地区</b><span>「天气地区」页可以保存多个地区，一个地区对应一份天气数据；点「＋ 添加地区」搜索区县名即可。</span></li>
+                  <li><b>逐卡绑定</b><span>「我的组件」里点天气卡的「切换地区」，或双击桌面上的天气卡，就能给每张卡单独选地区；删掉某个地区后，用它的卡自动回到第一个地区。</span></li>
+                  <li><b>游戏模式</b><span>「游戏性能」页可选桌面模式 / 游戏模式。游戏模式会把监控面板置顶，全屏游戏时也不被盖住，并尝试采集 FPS。</span></li>
+                  <li><b>传感器授权</b><span>CPU 温度、硬盘温度、GPU 使用率与温度需要管理员授权，未授权时一律显示 N/A；内存条通常没有温度传感器，内存温度始终为 N/A。</span></li>
                 </ul>
               </div>
             </div>
@@ -294,7 +359,7 @@
                 <ul>
                   <li><b>收纳图标</b><span>把桌面上的图标拖到面板里的分组即可。文件被真实移动到 <code>&lt;桌面&gt;\fy-desktop\&lt;组名&gt;</code>。</span></li>
                   <li><b>分组管理</b><span>右键分组标题：重命名、上移、下移、在资源管理器中打开、删除。删除分组只会把文件移回桌面。</span></li>
-                  <li><b>面板开关</b><span>「收纳文件夹」页的「桌面收纳」开关只控制面板显不显示，分组和磁盘文件都保留。</span></li>
+                  <li><b>显示开关</b><span>「收纳文件夹」页顶部：「桌面收纳」只控制面板显不显示，「图标标签」只控制文件名，分组和磁盘文件都不受影响。</span></li>
                 </ul>
               </div>
             </div>
@@ -303,7 +368,8 @@
               <div class="sc-head"><b>托盘与排查</b><em>出问题先看这里</em></div>
               <div class="doc-sec">
                 <ul>
-                  <li><b>托盘</b><span>左键托盘图标打开控制中心；右键还有开机自启、显示秒、打开收纳目录、配置文件、关于和退出。</span></li>
+                  <li><b>托盘</b><span>左键托盘图标打开控制中心；右键还有开机自启、时钟显示秒、打开收纳文件夹、设置文件、退出。</span></li>
+                  <li><b>开机自启与更新</b><span>这两项在「关于」页，写入只落 HKCU；手动检查更新也在同页，发现新版会提示并静默安装。</span></li>
                   <li><b>配置与日志</b><span>都在 <code>%APPDATA%\com.fy.desktop</code>：<code>config.json</code> 是配置，<code>launch.log</code> 记录每次打开动作。</span></li>
                   <li><b>打开失败</b><span>系统入口点了没反应时，看 <code>launch.log</code> 里的 ShellExecute 错误码，桌面也会弹一条提示。</span></li>
                   <li><b>图标被挡</b><span>卡片默认从左侧空出一段给桌面图标。图标太多时把图标收进分组，或直接拖动卡片避开。</span></li>
@@ -333,6 +399,10 @@
             <span class="chip">根目录 <b class="path" id="rootpath">—</b></span>
             <span class="chip">分组 <b id="group-count">0</b></span>
             <span class="chip">已收纳 <b id="item-count">0</b> 项</span>
+            <!-- 桌面和收纳格子里文件名标签的显示开关 -->
+            <span class="chip">图标标签
+              <span class="switch" data-switch="show_labels" role="switch" tabindex="0" aria-label="显示图标标签"></span>
+            </span>
             <!-- 面板在桌面上的显示开关；关掉只是不显示，分组和文件都留在磁盘上 -->
             <span class="chip">桌面收纳
               <span class="switch" data-switch="organizer" role="switch" tabindex="0" aria-label="在桌面显示收纳面板"></span>
@@ -369,13 +439,13 @@
               <div class="r"><span>更新源</span><a data-act="repo">github.com/fsdymy1024/fy-desktop/releases</a></div>
               <div class="r"><span>配置目录</span><a data-act="config-dir">打开配置与日志目录</a></div>
               <div class="r"><span>代码签名</span><b>自签证书（Windows 会提示未知发布者）</b></div>
+              <div class="r"><span>开机自启</span><span class="switch" data-switch="autostart" role="switch" tabindex="0" aria-label="开机自启" style="margin-left:auto"></span></div>
               <div class="r"><span>自动更新</span><span class="switch" data-switch="auto_update" role="switch" tabindex="0" aria-label="自动更新" style="margin-left:auto"></span></div>
             </div>
 
             <div class="spacer"></div>
             <div class="quit">
               <button class="btn ghost" id="btn-quit">退出 fy-desktop</button>
-              <small>退出后桌面组件、收纳面板与托盘图标一起关闭</small>
             </div>
           </div>
         </section>

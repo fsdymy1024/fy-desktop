@@ -352,10 +352,11 @@ body[data-mat="spectrum"] .app {
 
 body[data-page="widgets"] .page-widgets,
 body[data-page="gallery"] .page-gallery,
-body[data-page="settings"] .page-settings,
-body[data-page="prefs"] .page-prefs,
 body[data-page="groups"] .page-groups,
+body[data-page="weather"] .page-weather,
+body[data-page="prefs"] .page-prefs,
 body[data-page="launcher"] .page-launcher,
+body[data-page="perf"] .page-perf,
 body[data-page="docs"] .page-docs,
 body[data-page="about"] .page-about {
   display: flex;
@@ -525,8 +526,9 @@ body[data-page="about"] .page-about {
   flex: 0 0 auto;
   position: relative;
   overflow: hidden;
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--line2);
+  /* 底色与小图边框和「添加组件」页的预览卡保持一致 */
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--line);
 }
 
 .wrow .prev .sk {
@@ -539,7 +541,8 @@ body[data-page="about"] .page-about {
   align-items: baseline;
   gap: 6px;
   white-space: nowrap;
-  color: var(--ink);
+  /* 主值用组件主题色（--pk 由 hub.js 按 kind 写入），和小图配色一致 */
+  color: var(--pk, var(--ink));
 }
 
 .wrow .prev .sk b {
@@ -583,6 +586,23 @@ body[data-page="about"] .page-about {
 .wrow .meta em {
   font-style: normal;
   color: var(--ink3);
+}
+
+/* 天气行里的「切换地区」：只是一个小文字按钮，不抢尺寸分段的位置 */
+.wrow .meta .meta-link {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--ink);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.wrow .meta .meta-link:hover {
+  color: #fff;
 }
 
 .seg {
@@ -929,13 +949,6 @@ body[data-page="about"] .page-about {
 
 /* ------------------------------- 设置 ------------------------------- */
 
-.cols {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  align-items: start;
-}
-
 .setcard {
   border: 1px solid var(--line);
   background: var(--card);
@@ -964,6 +977,19 @@ body[data-page="about"] .page-about {
   margin-left: auto;
 }
 
+/* 设置页密度更紧：四张卡片叠起来刚好占满一屏 */
+.page-prefs .sc-head {
+  padding: 8px 13px;
+}
+
+.page-prefs .setcard {
+  margin-bottom: 8px;
+}
+
+.page-prefs .hintline {
+  margin-top: 8px;
+}
+
 .srow2 {
   display: flex;
   align-items: center;
@@ -989,6 +1015,12 @@ body[data-page="about"] .page-about {
   line-height: 1.3;
 }
 
+/* 说明紧跟标题排在同一行（桌面、维护两处） */
+.srow2.oneline .lab small {
+  display: inline;
+  margin: 0 0 0 6px;
+}
+
 .srow2 .right {
   margin-left: auto;
   display: flex;
@@ -1001,25 +1033,49 @@ body[data-page="about"] .page-about {
   padding: 0 6px;
 }
 
+/* 维护：一张整宽卡片，两项各占一列，中间用竖线分开 */
+.maint {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 16px;
+  padding: 3px 12px 4px;
+}
+
+.maint .srow2 {
+  border-top: 0;
+  padding: 6px 0;
+}
+
+.maint .srow2 + .srow2 {
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
+}
+
+/* 材质：四个选项单排，每个选项一张「色卡 + 名称」小卡 */
 .matlist {
-  padding: 5px 7px 7px;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  padding: 7px 8px 8px;
 }
 
 .matrow {
   width: 100%;
   display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 6px;
-  border-radius: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 5px 6px 6px;
+  border-radius: 9px;
   border: 1px solid transparent;
   text-align: left;
+  position: relative;
 }
 
 .matrow .sw {
-  width: 34px;
-  height: 23px;
-  border-radius: 6px;
+  width: 100%;
+  height: 18px;
+  border-radius: 5px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   flex: 0 0 auto;
 }
@@ -1054,14 +1110,28 @@ body[data-page="about"] .page-about {
   font-size: 9.5px;
   color: var(--ink3);
   display: block;
-  margin-top: 2px;
+  margin-top: 1px;
+  line-height: 1.3;
 }
 
+/* 选中标记贴在色卡右上角，不占名称那一行的宽度 */
 .matrow .tick {
-  margin-left: auto;
-  color: var(--accent);
-  font-size: 10px;
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 8px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  margin: 0;
   opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 0.12s ease, transform 0.12s ease;
 }
 
 .matrow.on {
@@ -1071,10 +1141,34 @@ body[data-page="about"] .page-about {
 
 .matrow.on .tick {
   opacity: 1;
+  transform: scale(1);
 }
 
 .matrow:not(.on):hover {
-  background: var(--card);
+  background: var(--hover);
+}
+
+/* 单排布局：圆角预设一排铺满 */
+.srow2.wide .right {
+  flex: 1 1 auto;
+  margin-left: 14px;
+}
+
+.seg.grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.seg.grow button {
+  flex: 1 1 0;
+  padding: 0 4px;
+}
+
+.sc-note {
+  padding: 0 13px 10px;
+  font-size: 10px;
+  color: var(--ink3);
+  line-height: 1.45;
 }
 
 .switch {
@@ -1279,11 +1373,6 @@ body[data-page="about"] .page-about {
   align-items: center;
   gap: 8px;
   margin-top: 12px;
-}
-
-.quit small {
-  font-size: 9.5px;
-  color: var(--ink3);
 }
 
 /* ------------------------------- 弹层 ------------------------------- */
@@ -1519,6 +1608,341 @@ body[data-mat="spectrum"] .dlg {
   font-size: 9.5px;
   color: var(--ink3);
   margin-top: 4px;
+}
+
+/* ------------------------------- 游戏性能 ------------------------------- */
+.perf-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+
+.perf-mode {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card2);
+  color: var(--ink2);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+
+.perf-mode:hover {
+  background: var(--hover);
+}
+
+.perf-mode.on {
+  border-color: rgba(226, 98, 44, .55);
+  background: rgba(226, 98, 44, .12);
+}
+
+.pm-ico {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .07);
+  color: var(--ink2);
+}
+
+.perf-mode.on .pm-ico {
+  color: #f0a267;
+  background: rgba(226, 98, 44, .16);
+}
+
+.pm-ico svg {
+  width: 16px;
+  height: 16px;
+}
+
+.pm-txt {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pm-txt b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pm-txt small {
+  font-size: 9px;
+  color: var(--ink3);
+  line-height: 1.35;
+}
+
+.pm-dot {
+  margin-left: auto;
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+}
+
+.perf-mode.on .pm-dot {
+  border-color: #e2622c;
+  background: #e2622c;
+  box-shadow: inset 0 0 0 2.5px var(--card);
+}
+
+/* 组件预览：横排小条，模拟桌面组件上的指标排列 */
+.perf-preview-wrap {
+  padding: 2px 12px 12px;
+}
+
+.pp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+
+.pp-head b {
+  font-size: 10px;
+  color: var(--ink2);
+}
+
+.pp-head em {
+  font-style: normal;
+  font-size: 9px;
+  color: var(--ink3);
+}
+
+.perf-preview {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-height: 52px;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, .2);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.pp-item {
+  flex: 0 0 auto;
+  min-width: 54px;
+  padding: 6px 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card2);
+  text-align: center;
+}
+
+.pp-item .pp-name {
+  display: block;
+  font-size: 9px;
+  color: var(--ink3);
+  white-space: nowrap;
+}
+
+.pp-item .pp-val {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.pp-item .pp-val small {
+  font-size: 8px;
+  font-weight: 400;
+  color: var(--ink3);
+}
+
+.pp-item.na {
+  opacity: .62;
+}
+
+.pp-item.na .pp-val {
+  font-size: 11px;
+  color: var(--ink3);
+}
+
+.pp-item.fps {
+  border-color: rgba(226, 98, 44, .5);
+  background: rgba(226, 98, 44, .12);
+}
+
+.pp-item.fps .pp-val {
+  color: #f0a267;
+}
+
+.pp-empty {
+  margin: auto;
+  font-size: 10px;
+  color: var(--ink3);
+}
+
+.pp-tip {
+  margin-top: 6px;
+  font-size: 9px;
+  color: var(--ink3);
+}
+
+.pp-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.pp-foot .pp-tip {
+  flex: 1;
+  margin-top: 0;
+  line-height: 1.4;
+}
+
+.pp-foot .btn {
+  flex: 0 0 auto;
+}
+
+.pp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink2);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pp-toggle .switch {
+  width: 30px;
+  height: 17px;
+}
+
+.pp-toggle .switch::after {
+  width: 11px;
+  height: 11px;
+}
+
+.perf-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 8px 10px 10px;
+}
+
+.perf-cell {
+  min-width: 0;
+  padding: 6px 7px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card2);
+  cursor: pointer;
+  transition: border-color .15s, background .15s, opacity .15s;
+}
+
+.perf-cell:hover {
+  border-color: rgba(255, 255, 255, .28);
+}
+
+.perf-cell.picked {
+  border-color: rgba(226, 98, 44, .6);
+  background: rgba(226, 98, 44, .11);
+}
+
+.perf-cell .pc-order {
+  font-size: 8px;
+  color: #f0a267;
+  border: 1px solid rgba(226, 98, 44, .5);
+  border-radius: 4px;
+  padding: 0 3px;
+  line-height: 10px;
+}
+
+.perf-cell.na {
+  opacity: .62;
+}
+
+.pc-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pc-name {
+  font-size: 9px;
+  color: var(--ink2);
+  font-weight: 600;
+}
+
+.pc-flag {
+  margin-left: auto;
+  font-size: 8px;
+  color: var(--ink3);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 3px;
+  line-height: 10px;
+}
+
+.pc-flag.need {
+  color: #f0a267;
+  border-color: rgba(226, 98, 44, .4);
+}
+
+.pc-val {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  margin-top: 2px;
+  min-height: 18px;
+}
+
+.pc-val b {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1;
+  color: var(--ink);
+  letter-spacing: -.3px;
+}
+
+.pc-val span {
+  font-size: 9px;
+  color: var(--ink3);
+}
+
+.perf-cell.na .pc-val b {
+  font-size: 12px;
+  color: var(--ink3);
+  letter-spacing: 0;
+}
+
+.pc-desc {
+  display: block;
+  font-size: 8px;
+  color: var(--ink3);
+  margin-top: 2px;
+  line-height: 1.2;
+}
+
+.perf-cell .dl-bar {
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 3px;
 }
 
 /* ------------------------------- toast ------------------------------- */
@@ -1782,7 +2206,11 @@ body[data-mat="spectrum"] .dlg {
   .list,
   .setcard,
   .updbox,
-  .rows {
+  .rows,
+  .perf-cell,
+  .perf-mode,
+  .pp-item,
+  .perf-preview {
     border-radius: calc(12px * var(--corner-scale));
     corner-shape: var(--corner-shape);
   }

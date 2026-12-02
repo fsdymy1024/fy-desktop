@@ -11,7 +11,7 @@
  */
 
 import { invoke, invokeRetry, listen } from './bridge.js';
-import { REGISTRY, ORDER, SIZE_LABEL, dimsOf, launcherSvg } from './widgets.js';
+import { REGISTRY, ORDER, SIZE_LABEL, dimsOf, launcherSvg, PERF_METRICS } from './widgets.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -39,7 +39,17 @@ const CORNER_NAME = {
   soft: '柔和连续',
   continuous: '苹果连续'
 };
-const VIEWS = ['widgets', 'gallery', 'settings', 'prefs', 'groups', 'launcher', 'docs', 'about'];
+const VIEWS = [
+  'widgets',
+  'gallery',
+  'groups',
+  'weather',
+  'prefs',
+  'launcher',
+  'perf',
+  'docs',
+  'about'
+];
 
 // 添加组件页的专属缩略图：每个组件用自己的图形 + 主题色，扫一眼就能分辨。
 // 这里只影响 gallery 预览，桌面列表仍用 REGISTRY[kind].preview()。
@@ -80,6 +90,12 @@ const GLYPHS = {
     m: '12.4',
     s: 'MB/s'
   },
+  perf: {
+    c: '#f0a267',
+    i: '<path d="M3 12h3l2.2-5 3.2 10 2.4-7 1.6 2h4.6"/>',
+    m: '横排',
+    s: '游戏性能'
+  },
   launcher: {
     c: '#94a3b8',
     i: '<rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/>',
@@ -118,7 +134,9 @@ const H = {
   size: 'm',
   viewData: null,
   update: null,
-  dialog: null
+  dialog: null,
+  /// 游戏性能页：模式 / 授权状态 / 权限请求中 / 最近一次 metrics 快照 / 组件预览里选中的指标（点击顺序）
+  perf: { mode: 'desktop', admin: false, busy: false, metrics: null, picked: ['cpu', 'mem', 'down'] }
 };
 
 const appWindow = (() => {
@@ -140,6 +158,10 @@ async function boot() {
   H.autostart = !!b.autostart;
   H.palette = Array.isArray(b.palette) ? b.palette : [];
   H.entries = Array.isArray(b.launcher_entries) ? b.launcher_entries : [];
+  // 桌面上已有性能组件时，预览沿用它的指标顺序；切换模式后 FPS 由 setPerfMode 补上
+  const perfW = (H.cfg.widgets || []).find((w) => w.kind === 'perf');
+  if (perfW && Array.isArray(perfW.metrics) && perfW.metrics.length) H.perf.picked = perfW.metrics.slice();
+  H.perf.admin = !!H.cfg.perf_admin;
 
   restorePosition();
   applyMaterial();
@@ -270,11 +292,13 @@ function renderAll() {
   renderNav();
   renderWidgets();
   renderGallery();
+  renderWeatherRegions();
   renderSettings();
   renderCorners();
   renderLauncherFavorites();
   renderGroups();
   renderAbout();
+  renderPerf();
   renderSide();
 }
 
@@ -290,6 +314,7 @@ function cfgSig(c) {
     c?.show_seconds,
     c?.scale,
     c?.weather,
+    c?.weather_regions,
     c?.launcher_favorites
   ]);
 }
@@ -299,6 +324,8 @@ function renderNav() {
   const count = H.cfg?.widgets?.length || 0;
   $('#nav-count').textContent = String(count);
   $('#nav-groups').textContent = String(H.cfg?.organizer?.groups?.length || 0);
+  const wx = $('#nav-weather');
+  if (wx) wx.textContent = String(weatherRegions().length);
   $('#ver-side').textContent = `v${H.version}`;
 }
 
@@ -318,6 +345,8 @@ function setView(view) {
   renderNav();
   if (view === 'groups') refreshDesktop();
   if (view === 'gallery') renderGallery();
+  if (view === 'weather') renderWeatherRegions();
+  if (view === 'perf') renderPerf();
 }
 
 function chipsHtml() {
@@ -350,7 +379,10 @@ function renderWidgets() {
 
       let meta = esc(def.desc || '');
       if (w.kind === 'weather') {
-        meta = `${esc(H.cfg.weather?.admin || H.cfg.weather?.city || '未设置')}<br><em>双击桌面卡片可快速改地区</em>`;
+        const r = weatherRegionOf(w);
+        meta = `${esc(weatherRegionName(r))}<button class="meta-link" data-act="weather-widget" data-id="${esc(
+          w.id
+        )}">切换地区</button><br><em>${esc(r?.admin || '双击桌面卡片也能改')}</em>`;
       } else if (w.kind === 'clock') {
         meta = `显示秒：${H.cfg.show_seconds !== false ? '开' : '关'}<br><em>关掉秒后字号会自动放大一档</em>`;
       } else if (w.kind === 'system') {
@@ -358,8 +390,12 @@ function renderWidgets() {
       }
 
       const canRemove = widgets.length > 1;
+      // 预览小图沿用「添加组件」页的组件主题色，尺寸仍按列表里的小方块走
+      const accent = GLYPHS[w.kind]?.c || '';
       return `<div class="wrow" data-id="${esc(w.id)}">
-          <div class="prev"><div class="sk">${def.preview ? def.preview(cur) : ''}</div></div>
+          <div class="prev"><div class="sk"${accent ? ` style="--pk:${accent}"` : ''}>${
+        def.preview ? def.preview(cur) : ''
+      }</div></div>
           <div class="who"><b>${esc(def.name)}</b><span>${SIZE_LABEL[cur]}号 · ${dimsOf(cur).join('×')}</span></div>
           <div class="meta">${meta}</div>
           <div class="seg">${seg}</div>
@@ -437,12 +473,45 @@ function renderSwitches() {
   });
 }
 
-function renderSettings() {
-  const w = H.cfg.weather || {};
-  $('#weather-lab').innerHTML = `${esc(w.admin || w.city || '未设置')}<small>${Number(w.lat).toFixed(2)}, ${Number(
-    w.lon
-  ).toFixed(2)} · 15 分钟刷新一次</small>`;
+function weatherRegions() {
+  const list = Array.isArray(H.cfg?.weather_regions) ? H.cfg.weather_regions : [];
+  return list.length ? list : H.cfg?.weather ? [{ id: '', ...H.cfg.weather }] : [];
+}
 
+/** 组件实际显示的天气地区：绑定失效时回落到第一个。 */
+function weatherRegionOf(w) {
+  const all = weatherRegions();
+  const id = w?.weather_region || '';
+  return all.find((r) => r.id === id) || all[0] || null;
+}
+
+function weatherRegionName(r) {
+  return r?.city || r?.admin || '未设置';
+}
+
+function renderWeatherRegions() {
+  const box = $('#weather-list');
+  if (!box) return;
+  const regions = weatherRegions();
+  $('#weather-count').textContent = `${regions.length} 个地区`;
+  box.innerHTML = regions
+    .map(
+      (r) => `<div class="srow2">
+        <div class="lab">${esc(weatherRegionName(r))}<small>${esc(
+        r.admin || `${Number(r.lat).toFixed(2)}, ${Number(r.lon).toFixed(2)}`
+      )}</small></div>
+        <div class="right">
+          <button class="btn sm" data-act="weather-edit" data-id="${esc(r.id)}">修改</button>
+          <button class="btn sm ghost" data-act="weather-del" data-id="${esc(r.id)}" ${
+        regions.length <= 1 ? 'disabled title="至少保留一个地区"' : ''
+      }>删除</button>
+        </div>
+      </div>`
+    )
+    .join('');
+}
+
+function renderSettings() {
   renderMaterialRows();
 
   const scale = H.cfg.scale > 0 ? H.cfg.scale : 0;
@@ -586,6 +655,213 @@ function renderAbout() {
   renderSwitches();
 }
 
+/* ============================ 游戏性能 ============================ */
+
+/** 只展示后端真实推来的指标；没有数据就是 N/A，不用假值顶上。 */
+function perfRead() {
+  const m = H.perf.metrics || {};
+  const out = {};
+  for (const key of PERF_METRICS.map((x) => x.key)) {
+    if (Number.isFinite(m[key])) out[key] = m[key];
+  }
+  if (Number.isFinite(out.down)) out.down /= 1048576;
+  if (Number.isFinite(out.up)) out.up /= 1048576;
+  return out;
+}
+
+/** 指标当前值 + 展示文本；预览与实时指标共用同一套计算，避免两处数值漂移。 */
+function perfValue(key, values) {
+  const m = PERF_METRICS.find((x) => x.key === key);
+  const real = H.perf.metrics;
+  // 权限指标必须同时满足「真的授权了」和「真的收到数」，缺一就 N/A。
+  const na = (m.need === true && !H.perf.admin)
+    || key === 'memTemp'
+    || !real
+    || !Number.isFinite(real[key]);
+  let num = 0;
+  let text = 'N/A';
+  if (!na && Number.isFinite(values[key])) {
+    num = values[key];
+    text = key === 'down' || key === 'up' ? num.toFixed(1) : String(Math.round(num));
+  }
+  const pct = na ? 0 : Math.max(0, Math.min(100,
+    key === 'fps' ? num / 240 * 100 :
+    key === 'down' || key === 'up' ? num / 20 * 100 : num
+  ));
+  return { m, na, num, text, pct };
+}
+
+/** 固定的展示顺序：PERF_METRICS 已经按产品要求排好，点击只决定选中与否。 */
+function perfPickOrder() {
+  const picked = new Set(H.perf.picked);
+  return PERF_METRICS.filter((m) => picked.has(m.key)).map((m) => m.key);
+}
+
+function perfCell(metric, values) {
+  const { key, name, unit, desc, need } = metric;
+  if (need === 'game' && H.perf.mode !== 'game') return '';
+  const { na, text, pct } = perfValue(key, values);
+  const picked = H.perf.picked.includes(key);
+  const order = perfPickOrder().indexOf(key) + 1;
+  // 桌面上 FPS 不出现，所以它的序号始终是预览里的最后一个
+  const orderBadge = picked && !(key === 'fps' && H.perf.mode !== 'game')
+    ? `<span class="pc-order">${key === 'fps' ? '末' : order}</span>` : '';
+  const flag = need === true
+    ? '<span class="pc-flag need">需权限</span>'
+    : need === 'game' ? '<span class="pc-flag">游戏</span>' : '';
+  return `
+    <div class="perf-cell${na ? ' na' : ''}${picked ? ' picked' : ''}"
+         data-key="${key}" data-perf-pick="${key}" role="button" tabindex="0"
+         aria-pressed="${picked}" title="点击加入 / 移出组件预览">
+      <div class="pc-top"><span class="pc-name">${name}</span>${orderBadge}${flag}</div>
+      <div class="pc-val"><b>${text}</b>${na || !unit ? '' : `<span>${unit}</span>`}</div>
+      <span class="dl-bar"><b style="width:${pct.toFixed(1)}%"></b></span>
+      <small class="pc-desc">${desc}</small>
+    </div>`;
+}
+
+function renderPerfPreview(values) {
+  const box = $('#perf-preview');
+  if (!box) return;
+  const order = perfPickOrder().filter((k) => k !== 'fps' || H.perf.mode === 'game');
+  const cnt = $('#perf-picked-count');
+  if (cnt) cnt.textContent = order.length ? `${order.length} 项` : '未选择';
+  if (!order.length) {
+    box.innerHTML = '<span class="pp-empty">点击下方「实时指标」卡片添加</span>';
+    return;
+  }
+  box.innerHTML = order.map((key) => {
+    const { m, na, text } = perfValue(key, values);
+    const unit = na || !m.unit ? '' : `<small>${m.unit}</small>`;
+    const fps = key === 'fps' ? ' fps' : '';
+    return `<span class="pp-item${na ? ' na' : ''}${fps}" title="${m.name}">
+      <span class="pp-name">${m.name}</span><span class="pp-val">${text}${unit}</span>
+    </span>`;
+  }).join('');
+}
+
+function renderPerf() {
+  const grid = $('#perf-grid');
+  if (!grid) return;
+  const values = perfRead();
+  grid.innerHTML = PERF_METRICS.map((m) => perfCell(m, values)).join('');
+  renderPerfPreview(values);
+
+  $$('.perf-mode').forEach((b) => b.classList.toggle('on', b.dataset.perfMode === H.perf.mode));
+  const adminState = $('#perf-admin-state');
+  if (adminState) {
+    adminState.textContent = H.perf.busy
+      ? '正在等待 UAC 授权…'
+      : H.perf.admin
+        ? '已授权 · 温度 / GPU 指标采集中' : '未授权 · 部分指标显示 N/A';
+  }
+  const btn = $('#perf-admin-btn');
+  if (btn) {
+    btn.textContent = H.perf.busy
+      ? '正在请求…' : H.perf.admin ? '撤销授权' : '获取管理员权限';
+    btn.disabled = !!H.perf.busy;
+  }
+  const desktopToggle = $('#perf-add-desktop');
+  if (desktopToggle) {
+    const on = !!perfWidgetId();
+    desktopToggle.classList.toggle('on', on);
+    desktopToggle.setAttribute('aria-pressed', String(on));
+    const knob = desktopToggle.querySelector('.switch');
+    if (knob) knob.classList.toggle('on', on);
+  }
+  const note = $('#perf-mode-note');
+  if (note) {
+    note.textContent = H.perf.mode === 'game'
+      ? '游戏模式 · 置顶面板 · 点击卡片加入预览'
+      : '桌面模式 · 点击卡片加入预览';
+  }
+  const status = $('#perf-status');
+  if (status) {
+    status.textContent = H.perf.busy
+      ? '正在申请权限…'
+      : H.perf.admin ? '已授权 · 传感器采集中' : '未授权 · 部分指标显示 N/A';
+  }
+}
+
+/** 当前选中的指标顺序。桌面模式不带 FPS（它只在游戏模式出现）。 */
+function perfWidgetMetrics() {
+  return perfPickOrder().filter((k) => k !== 'fps' || H.perf.mode === 'game');
+}
+
+/** 桌面上那张性能组件的 id（一个整体，只有一个）。 */
+function perfWidgetId() {
+  return (H.cfg?.widgets || []).find((w) => w.kind === 'perf')?.id || '';
+}
+
+/** 控制中心点选变动后，把新的指标列表推给桌面组件；没加过就什么都不做。 */
+function syncPerfMetrics() {
+  const id = perfWidgetId();
+  if (!id) return;
+  send({ type: 'set-perf-metrics', id, metrics: perfWidgetMetrics() });
+}
+
+function togglePerfPick(key) {
+  if (!PERF_METRICS.some((m) => m.key === key)) return;
+  if (key === 'fps' && H.perf.mode !== 'game') return;
+  const i = H.perf.picked.indexOf(key);
+  if (i >= 0) H.perf.picked.splice(i, 1);
+  else H.perf.picked.push(key);
+  renderPerf();
+  syncPerfMetrics();
+}
+
+function setPerfMode(mode) {
+  if (mode !== 'desktop' && mode !== 'game') return;
+  const was = H.perf.mode;
+  H.perf.mode = mode;
+  // 切到游戏模式就把 FPS 追加上去；perfPickOrder 保证它永远排最后
+  if (mode === 'game' && !H.perf.picked.includes('fps')) H.perf.picked.push('fps');
+  renderPerf();
+  if (was !== mode) syncPerfMetrics();
+  toast(mode === 'game'
+    ? '已切到游戏模式：FPS 已加入，监控面板置顶' : '已切到桌面模式');
+}
+
+function togglePerfDesktop() {
+  const id = perfWidgetId();
+  if (id) {
+    send({ type: 'remove-widget', id });
+    toast('已关闭桌面性能组件');
+    return;
+  }
+  const metrics = perfWidgetMetrics();
+  if (!metrics.length) return toast('先在「实时指标」里选至少一个指标');
+  send({ type: 'add-widget', kind: 'perf', size: 'm', anchor: 'top-center', metrics });
+  toast('已把性能组件添加到屏幕顶边中间');
+}
+
+async function togglePerfAdmin() {
+  if (H.perf.busy) return;
+  const want = !H.perf.admin;
+  H.perf.busy = true;
+  renderPerf();
+  toast(want ? '正在请求管理员权限，请在 UAC 弹窗中确认…' : '正在撤销授权…');
+  invoke('hub_log', { msg: `perf-admin click want=${want}` }).catch(() => {});
+  try {
+    // 后端负责弹 UAC、拉起提权助手并确认令牌；只有它成功，配置才会变 true。
+    await invoke('set_perf_admin', { on: want });
+    const cfg = await invoke('get_config');
+    if (cfg) {
+      H.cfg = cfg;
+      H.perf.admin = !!cfg.perf_admin;
+    }
+    invoke('hub_log', { msg: `perf-admin success admin=${H.perf.admin}` }).catch(() => {});
+    toast(want ? '已授权：温度与 GPU 指标开始采集' : '已撤销授权，相关指标显示 N/A');
+  } catch (e) {
+    const msg = e?.message || e;
+    invoke('hub_log', { msg: `perf-admin failed: ${msg}` }).catch(() => {});
+    toast(`权限请求失败：${msg}`);
+  } finally {
+    H.perf.busy = false;
+    renderPerf();
+  }
+}
+
 /* ============================ 事件 ============================ */
 
 function bindEvents() {
@@ -615,6 +891,12 @@ function bindEvents() {
     // 导航 / 「完成」
     const viewBtn = e.target.closest('[data-view]');
     if (viewBtn) return setView(viewBtn.dataset.view);
+
+    // 游戏性能：运行模式切换 / 实时指标选入组件预览
+    const modeBtn = e.target.closest('[data-perf-mode]');
+    if (modeBtn) return setPerfMode(modeBtn.dataset.perfMode);
+    const pickEl = e.target.closest('[data-perf-pick]');
+    if (pickEl) return togglePerfPick(pickEl.dataset.perfPick);
 
     // 组件库尺寸分档
     const tab = e.target.closest('[data-size-tab]');
@@ -657,11 +939,22 @@ function bindEvents() {
     const id = actEl.dataset.id;
 
     if (act === 'add') return setView('gallery');
+    if (act === 'perf-admin') return togglePerfAdmin();
+    if (act === 'perf-add-desktop') return togglePerfDesktop();
     if (act === 'launcher-reset') {
       if (await saveLauncherFavorites([])) toast('已恢复默认 10 个常用项');
       return;
     }
-    if (act === 'weather') return openWeatherDialog();
+    if (act === 'weather' || act === 'weather-add') return openWeatherDialog();
+    if (act === 'weather-edit') return openWeatherDialog({ regionId: id });
+    if (act === 'weather-del') return deleteWeatherRegion(id);
+    if (act === 'weather-widget') return openWeatherPicker(id);
+    if (act === 'weather-pick') return bindWeatherRegion(actEl.dataset.widget, id);
+    if (act === 'weather-new') {
+      return openWeatherDialog({
+        onSaved: (newId) => bindWeatherRegion(actEl.dataset.widget, newId)
+      });
+    }
     if (act === 'new-group') return openGroupDialog('create');
     if (act === 'refresh-glass') {
       send({ type: 'refresh-glass' });
@@ -715,6 +1008,11 @@ function bindEvents() {
       e.preventDefault();
       toggleSwitch(sw.dataset.switch);
     }
+    const pick = e.target.closest?.('[data-perf-pick]');
+    if (pick && (e.key === ' ' || e.key === 'Enter')) {
+      e.preventDefault();
+      togglePerfPick(pick.dataset.perfPick);
+    }
   });
 
   listen('hub:intent', (e) => handleIntent(e.payload));
@@ -725,6 +1023,8 @@ function bindEvents() {
     const matBefore = H.cfg?.material;
     H.cfg = p;
     H.autostart = p.autostart ?? H.autostart;
+    H.perf.admin = !!p.perf_admin;
+    if (H.view === 'perf') renderPerf();
     applyMaterial();
     applyCorners();
     // 这条事件多半是「我们自己刚发出去的操作，桌面执行完又广播回来」。
@@ -742,6 +1042,11 @@ function bindEvents() {
   });
   // 后端命令改完分组/文件后会推 desktop:changed 给桌面窗口；控制中心自己再拉一次
   listen('desktop:changed', () => refreshDesktop());
+  // 游戏性能页复用桌面层的 1s 采样广播；没有真实数据的指标显示 N/A。
+  listen('metrics', (e) => {
+    H.perf.metrics = e.payload || null;
+    if (H.view === 'perf') renderPerf();
+  });
 }
 
 function hideHub() {
@@ -938,10 +1243,16 @@ function closeDialog() {
   H.dialog?.close(null);
 }
 
-function openWeatherDialog() {
-  const cur = H.cfg.weather || {};
+/**
+ * 搜索并保存一个地区。传 `regionId` 是改已有地区，否则新增。
+ * `onSaved(newId)` 给「给某张天气卡新建地区」用：建完直接绑过去。
+ */
+function openWeatherDialog(opts = {}) {
+  const { regionId = '', onSaved = null } = opts;
+  const editing = weatherRegions().find((r) => r.id === regionId);
+  const cur = editing || {};
   openDialog({
-    title: '设置天气地区',
+    title: editing ? '修改天气地区' : '添加天气地区',
     desc: '支持省 / 市 / 区县，如「西湖区」。回车搜索，选中即生效。',
     body: `
       <div class="dlg-row">
@@ -986,13 +1297,25 @@ function openWeatherDialog() {
         const p = rows[Number(btn.dataset.i)];
         box.close(null);
         try {
-          await invoke('set_weather_place', {
-            label: p.label,
-            name: p.name,
-            lat: p.lat,
-            lon: p.lon
-          });
-          toast(`天气地区已改为「${p.name}」`);
+          if (editing) {
+            await invoke('update_weather_region', {
+              id: editing.id,
+              label: p.label,
+              name: p.name,
+              lat: p.lat,
+              lon: p.lon
+            });
+            toast(`天气地区已改为「${p.name}」`);
+          } else {
+            const newId = await invoke('add_weather_region', {
+              label: p.label,
+              name: p.name,
+              lat: p.lat,
+              lon: p.lon
+            });
+            onSaved?.(newId);
+            toast(`已添加地区「${p.name}」`);
+          }
         } catch (err) {
           toast(`设置失败：${err?.message || err}`);
         }
@@ -1008,6 +1331,53 @@ function openWeatherDialog() {
       search();
     }
   });
+}
+
+/** 给某张天气卡挑地区；也能现场新建一个再绑过去。 */
+function openWeatherPicker(widgetId) {
+  const widget = (H.cfg.widgets || []).find((x) => x.id === widgetId);
+  if (!widget) return;
+  const cur = weatherRegionOf(widget);
+  const regions = weatherRegions();
+  openDialog({
+    title: '选择天气地区',
+    desc: '这张天气卡单独用一个地区；加新地区后会自动绑过来。',
+    body: `<div class="dlg-list" id="region-list">${regions
+      .map(
+        (r) => `<button class="place-item" data-act="weather-pick" data-widget="${esc(widgetId)}" data-id="${esc(
+          r.id
+        )}">
+          <b>${esc(weatherRegionName(r))}${cur?.id === r.id ? ' · 当前' : ''}</b><span>${esc(r.admin || '')}</span>
+        </button>`
+      )
+      .join('')}
+      <button class="place-item" data-act="weather-new" data-widget="${esc(widgetId)}">
+        <b>＋ 添加地区</b><span>搜索城市或区县</span>
+      </button>
+      </div>`,
+    okText: ''
+  });
+}
+
+async function bindWeatherRegion(widgetId, regionId) {
+  if (!widgetId || !regionId) return;
+  H.dialog?.close(null);
+  try {
+    await invoke('set_widget_weather_region', { id: widgetId, region: regionId });
+    toast('已切换这张天气卡的地区');
+  } catch (e) {
+    toast(`切换失败：${e?.message || e}`);
+  }
+}
+
+async function deleteWeatherRegion(regionId) {
+  if (weatherRegions().length <= 1) return toast('至少保留一个地区');
+  try {
+    await invoke('remove_weather_region', { id: regionId });
+    toast('已删除该地区，绑定的天气卡回到第一个地区');
+  } catch (e) {
+    toast(`删除失败：${e?.message || e}`);
+  }
 }
 
 function openGroupDialog(mode, g) {
