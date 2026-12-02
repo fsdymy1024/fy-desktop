@@ -2,10 +2,11 @@
    控制中心（hub 窗口）
    --------------------------------------------------------------------------
    独立普通窗口，浮在别的应用之上，所以不能用「抓屏 + 模糊」那套玻璃
-   （它下面不是壁纸，是别人的窗口）。三套材质对应三组实底色：
+   （它下面不是壁纸，是别人的窗口）。四套材质对应四组实底色：
      玻璃 = 深蓝黑（和桌面玻璃卡同一族）
      暮色 = 深棕磨砂
      石墨 = 中性深灰
+     色谱 = 透明卡面，叠加按 data-kind 变化的彩色折射光
    改材质时 body[data-mat] 一变，整窗跟着走 —— 和桌面组件、收纳面板同步。
    ========================================================================== */
 
@@ -97,6 +98,17 @@ body[data-mat="solid"] .app {
   --hover: rgba(255, 255, 255, 0.07);
   --bg: linear-gradient(168deg, #33363a 0%, #2a2d31 58%, #222528 100%);
   --bd: rgba(255, 255, 255, 0.09);
+}
+
+body[data-mat="spectrum"] .app {
+  --ink: rgba(246, 249, 255, 0.95);
+  --ink2: rgba(246, 249, 255, 0.58);
+  --ink3: rgba(246, 249, 255, 0.36);
+  --line: rgba(255, 255, 255, 0.1);
+  --line2: rgba(255, 255, 255, 0.14);
+  --hover: rgba(140, 190, 255, 0.12);
+  --bg: linear-gradient(168deg, #2a3550 0%, #1c2438 58%, #141a2a 100%);
+  --bd: rgba(255, 255, 255, 0.12);
 }
 
 /* 和桌面层同一套缩放哲学：设计稿按 900×620 画，窗口物理尺寸 = 设计尺寸 × UI 缩放，
@@ -731,6 +743,10 @@ body[data-page="about"] .page-about {
   background: linear-gradient(145deg, #5c6167, #26282b);
 }
 
+.matbtn[data-m="spectrum"] i {
+  background: linear-gradient(135deg, #4aa3ff 0%, #a78bfa 34%, #34d399 67%, #fbbf24 100%);
+}
+
 .matbtn.on {
   color: var(--ink);
   border-color: rgba(226, 98, 44, 0.55);
@@ -760,9 +776,9 @@ body[data-page="about"] .page-about {
 }
 
 .gprev {
-  /* 示例只是「长什么样」的示意，不需要占满：66 → 54 让整列窄下来，
-     配合更小的字号，窗口横向能再缩一档 */
-  height: 54px;
+  /* 预览按所选档位的真实比例：小 102×102（方）/ 中 210×102（宽扁）/ 大 210×126（略高） */
+  width: 100%;
+  aspect-ratio: 210 / 102;
   border-radius: 8px;
   border: 1px solid var(--line);
   overflow: hidden;
@@ -772,23 +788,75 @@ body[data-page="about"] .page-about {
   justify-content: center;
 }
 
-.gprev .sk {
+.gprev[data-size="s"] {
+  /* 小档是方形，宽度取中档的一半并居中；不设 px 上限，窗口变宽时也保持这个比例 */
+  width: 50%;
+  aspect-ratio: 1;
+  margin-inline: auto;
+}
+
+.gprev[data-size="l"] {
+  aspect-ratio: 210 / 126;
+}
+
+.gprev .pk {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
-  color: var(--ink);
+  align-items: center;
+  gap: 7px;
+  color: var(--pk, var(--ink));
   white-space: nowrap;
 }
 
-.gprev .sk b {
-  font-size: 20px;
-  font-weight: 300;
-  letter-spacing: -0.5px;
+.gprev .pk-ico {
+  width: 23px;
+  height: 23px;
+  flex: 0 0 23px;
+  display: flex;
 }
 
-.gprev .sk span {
-  font-size: 10px;
+.gprev .pk-ico svg {
+  width: 100%;
+  height: 100%;
+}
+
+.gprev .pk-main {
+  font-size: 19px;
+  font-weight: 300;
+  letter-spacing: -0.5px;
+  line-height: 1;
+}
+
+.gprev .pk-sub {
+  font-size: 9.5px;
   color: var(--ink2);
+}
+
+/* 小卡片内容按真实组件收起副信息：纵向排图标 + 数字 */
+.gprev[data-size="s"] .pk {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gprev[data-size="s"] .pk-ico {
+  width: 20px;
+  height: 20px;
+  flex-basis: 20px;
+}
+
+.gprev[data-size="s"] .pk-main {
+  font-size: 17px;
+}
+
+.gprev[data-size="s"] .pk-sub {
+  font-size: 8.5px;
+}
+
+.gprev[data-kind="digital"] .pk-main {
+  font-size: 25px;
+}
+
+.gprev[data-size="s"][data-kind="digital"] .pk-main {
+  font-size: 21px;
 }
 
 .gname {
@@ -966,6 +1034,10 @@ body[data-page="about"] .page-about {
 
 .sw-solid {
   background: linear-gradient(150deg, #585d63, #242629);
+}
+
+.sw-spectrum {
+  background: linear-gradient(135deg, #4aa3ff 0%, #a78bfa 34%, #34d399 67%, #fbbf24 100%);
 }
 
 .matrow div {
@@ -1263,6 +1335,10 @@ body[data-mat="dusk"] .dlg {
 
 body[data-mat="solid"] .dlg {
   background: linear-gradient(170deg, rgba(60, 64, 68, 0.99), rgba(34, 37, 40, 0.99));
+}
+
+body[data-mat="spectrum"] .dlg {
+  background: linear-gradient(170deg, rgba(42, 53, 80, 0.99), rgba(20, 26, 42, 0.99));
 }
 
 .dlg-head {

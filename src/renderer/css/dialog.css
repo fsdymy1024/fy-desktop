@@ -80,6 +80,16 @@ body[data-mat="solid"] #box .dlg {
   background: linear-gradient(170deg, #3c4044, #222528);
 }
 
+body[data-mat="spectrum"] #box .dlg {
+  --ink: rgba(246, 249, 255, 0.94);
+  --ink2: rgba(246, 249, 255, 0.56);
+  --ink3: rgba(246, 249, 255, 0.34);
+  --line: rgba(255, 255, 255, 0.1);
+  --line2: rgba(255, 255, 255, 0.12);
+  --hover: rgba(140, 190, 255, 0.12);
+  background: linear-gradient(170deg, #2a3550, #141a2a);
+}
+
 .dlg-toast {
   position: fixed;
   left: 12px;

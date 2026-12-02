@@ -184,7 +184,7 @@ export const REGISTRY = {
     sizes: ['s', 'm'],
     def: 'm',
     preview: (size) =>
-      size === 's' ? `<b>16:21</b><span>11月15日</span>` : `<b>16:21</b><span>模拟表盘</span>`,
+      size === 's' ? `<b>表盘</b><span>11月15日 周日</span>` : `<b>16:21</b><span>模拟表盘</span>`,
     mount(body) {
       body.innerHTML = `<div class="ck"><div class="ck-dial-slot"></div>
         <div class="ck-side">
@@ -323,7 +323,7 @@ export const REGISTRY = {
   system: {
     kind: 'system',
     name: '系统监视',
-    desc: 'CPU / 内存 / 磁盘与 CPU 走势',
+    desc: 'CPU / 内存 / 磁盘与 CPU 走势（运行时长取系统开机时间）',
     sizes: ['s', 'm'],
     def: 'm',
     preview: () => `<b>12%</b><span>CPU · 内存 · 磁盘</span>`,
@@ -370,6 +370,7 @@ export const REGISTRY = {
           val('mem').textContent = `${Math.round(s.mem)}%`;
           val('disk').textContent = `${Math.round(s.disk)}%`;
           up.textContent = `已运行 ${Math.floor(s.uptime / 3600)}h`;
+          up.title = '取系统开机时间；Windows 快速启动下关机不会归零';
           cores.textContent = `${s.cores} 核`;
 
           if (!seeded) {
@@ -412,7 +413,7 @@ export const REGISTRY = {
         <div class="net-mid">
           <div class="net-main">
             <div class="net-num"><b class="down">--</b><em class="downU">KB/s</em></div>
-            <div class="net-up">↓ 上行 <b class="up">--</b><span class="upU">KB/s</span></div>
+            <div class="net-up">↑ 上行 <b class="up">--</b><span class="upU">KB/s</span></div>
           </div>
           <svg class="net-spark" preserveAspectRatio="none"></svg>
         </div>
@@ -441,23 +442,36 @@ export const REGISTRY = {
       // 图标只在链路类型变化时重画：每秒重建一次 SVG 会白烧解析
       let kindNow = '';
 
-      const drawSpark = (hist) => {
+      const drawSpark = (downHist, upHist) => {
         const w = sparkEl.clientWidth || 92;
         const h = sparkEl.clientHeight || 38;
-        const raw = (hist || []).slice(-16);
-        // 采样点不够时用首个真实值向左补齐，曲线从平线开始长
-        const vals = raw.length ? Array(Math.max(0, 16 - raw.length)).fill(raw[0]).concat(raw) : [];
-        // 量程自适应：以前写死 32KB/s 上限，宽带一跑就顶到画布顶部，
-        // 图变成一条贴着上沿的平线。宽度占 2/3 之后这个毛病更明显。
-        const { line, area } = spark(vals, w, h, 2);
+        const prep = (hist) => {
+          const raw = (hist || []).slice(-16);
+          // 采样点不够时用首个真实值向左补齐，曲线从平线开始长
+          return raw.length ? Array(Math.max(0, 16 - raw.length)).fill(raw[0]).concat(raw) : [];
+        };
+        const downVals = prep(downHist);
+        const upVals = prep(upHist);
+        // 上下行共用一个量程，两条线的高度才有可比性
+        const max = Math.max(1, Math.max(0, ...downVals, ...upVals) * 1.12);
+        const downSpark = spark(downVals, w, h, 2, max);
+        const upSpark = spark(upVals, w, h, 2, max);
         sparkEl.setAttribute('viewBox', `0 0 ${w} ${h}`);
         sparkEl.innerHTML = `
-          <defs><linearGradient id="ng" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stop-color="#3d8bf0" stop-opacity=".24"/>
-            <stop offset="1" stop-color="#3d8bf0" stop-opacity="0"/>
-          </linearGradient></defs>
-          <path d="${area}" fill="url(#ng)"/>
-          <path d="${line}" fill="none" stroke="#3d8bf0" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>`;
+          <defs>
+            <linearGradient id="ng" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#3d8bf0" stop-opacity=".24"/>
+              <stop offset="1" stop-color="#3d8bf0" stop-opacity="0"/>
+            </linearGradient>
+            <linearGradient id="ug" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#a98a76" stop-opacity=".2"/>
+              <stop offset="1" stop-color="#a98a76" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <path d="${downSpark.area}" fill="url(#ng)"/>
+          <path d="${upSpark.area}" fill="url(#ug)"/>
+          <path d="${downSpark.line}" fill="none" stroke="#3d8bf0" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+          <path d="${upSpark.line}" fill="none" stroke="#a98a76" stroke-width="1.4" stroke-dasharray="4 3" stroke-linejoin="round" stroke-linecap="round"/>`;
       };
 
       return {
@@ -512,9 +526,9 @@ export const REGISTRY = {
             // 有线上没有「信号」这个概念，整块隐藏比显示满格更诚实
             sigWrap.style.display = 'none';
           }
-          drawSpark(s.down_history);
+          drawSpark(s.down_history, s.up_history);
         },
-        onSizeChange: () => drawSpark([])
+        onSizeChange: () => drawSpark([], [])
       };
     }
   },

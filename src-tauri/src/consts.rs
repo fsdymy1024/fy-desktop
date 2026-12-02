@@ -38,7 +38,7 @@ pub const GROUP_COLORS: [&str; 7] = [
 ];
 
 /// 合法材质枚举。空串表示「跟随全局」
-pub const MATERIALS: [&str; 3] = ["glass", "dusk", "solid"];
+pub const MATERIALS: [&str; 4] = ["glass", "dusk", "solid", "spectrum"];
 
 /// 圆角预设：square=直角，small=小圆角，classic=经典圆弧，
 /// soft=柔和连续，continuous=苹果连续

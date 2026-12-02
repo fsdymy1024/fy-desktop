@@ -36,7 +36,7 @@ function applyStyle(cfg) {
   // 和控制中心 applyUi() 同一套公式：按可用屏宽放大，上限 1.5
   const ui = Math.min(1.5, Math.max(1, (screen.availWidth || 1920) / 2880));
   document.documentElement.style.setProperty('--ui', String(ui));
-  document.body.dataset.mat = ['glass', 'dusk', 'solid'].includes(cfg.material) ? cfg.material : 'glass';
+  document.body.dataset.mat = ['glass', 'dusk', 'solid', 'spectrum'].includes(cfg.material) ? cfg.material : 'glass';
   const corner = cfg.corners;
   document.documentElement.dataset.corners = corner || 'continuous';
   // 和控制中心用同一套渐进增强：WebView2 不支持 corner-shape 时，hub.css 里的

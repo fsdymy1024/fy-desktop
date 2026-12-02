@@ -61,7 +61,7 @@ pub struct WidgetCfg {
     pub size: String,
     pub w: f64,
     pub h: f64,
-    /// glass | dusk | solid。空 = 跟随全局 cfg.material（老配置兼容）
+    /// glass | dusk | solid | spectrum。空 = 跟随全局 cfg.material（老配置兼容）
     #[serde(default)]
     pub material: String,
 }
@@ -119,7 +119,7 @@ pub struct Config {
     /// 界面缩放。0 = 按屏幕宽度自动
     #[serde(default)]
     pub scale: f64,
-    /// glass | dusk | solid
+    /// glass | dusk | solid | spectrum
     #[serde(default = "d_material")]
     pub material: String,
     /// classic | soft | continuous

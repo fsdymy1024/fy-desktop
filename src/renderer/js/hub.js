@@ -21,9 +21,10 @@ const esc = (s) =>
 const MATERIALS = [
   ['glass', '玻璃', '深蓝黑，透出壁纸明暗'],
   ['dusk', '暮色', '深棕磨砂，暖字更柔和'],
-  ['solid', '石墨', '中性深灰，不抓屏、最省']
+  ['solid', '石墨', '中性深灰，不抓屏、最省'],
+  ['spectrum', '色谱', '卡面保持透明，彩色折射光按组件风格区分']
 ];
-const MAT_NAME = { glass: '玻璃', dusk: '暮色', solid: '石墨' };
+const MAT_NAME = { glass: '玻璃', dusk: '暮色', solid: '石墨', spectrum: '色谱' };
 const CORNERS = [
   ['square', '直角', '完全方形，没有圆角'],
   ['small', '小圆角', '只加一点点弧度'],
@@ -39,7 +40,70 @@ const CORNER_NAME = {
   continuous: '苹果连续'
 };
 const VIEWS = ['widgets', 'gallery', 'settings', 'prefs', 'groups', 'launcher', 'docs', 'about'];
-const MATERIAL_KEYS = ['glass', 'dusk', 'solid'];
+
+// 添加组件页的专属缩略图：每个组件用自己的图形 + 主题色，扫一眼就能分辨。
+// 这里只影响 gallery 预览，桌面列表仍用 REGISTRY[kind].preview()。
+const GLYPHS = {
+  weather: {
+    c: '#5aa9ff',
+    i: '<circle cx="8.5" cy="8" r="3.2"/><path d="M8.5 1.8v1.5M8.5 12.7v1.5M2.3 8h1.5M13.2 8h1.5M4.2 3.7l1.1 1.1M11.7 11.2l1.1 1.1"/><path d="M7.6 19.4h9.7a3.5 3.5 0 0 0 .3-7 5.1 5.1 0 0 0-9.6-1.2 4.1 4.1 0 0 0-.4 8.2Z"/>',
+    m: '17°',
+    s: '多云'
+  },
+  clock: {
+    c: '#a78bfa',
+    i: '<circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l3.8 2.2"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>',
+    m: '16:21',
+    s: '表盘'
+  },
+  digital: {
+    c: '#60a5fa',
+    i: '',
+    m: '16:21',
+    s: '数字时钟'
+  },
+  calendar: {
+    c: '#fb923c',
+    i: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 2.5v4M16 2.5v4"/><path d="M7 14h2M11 14h2M15 14h2M7 18h2M11 18h2"/>',
+    m: '15',
+    s: '11月'
+  },
+  system: {
+    c: '#34d399',
+    i: '<path d="M4 20v-6M9.3 20V8M14.6 20v-9M19.9 20V5"/><path d="m3 7 4-2 4.5 2 4-3 5 1.5"/>',
+    m: '12%',
+    s: 'CPU·内存'
+  },
+  network: {
+    c: '#22d3ee',
+    i: '<path d="M12 3v18M7.5 7.5 12 3l4.5 4.5M7.5 16.5 12 21l4.5-4.5"/>',
+    m: '12.4',
+    s: 'MB/s'
+  },
+  launcher: {
+    c: '#94a3b8',
+    i: '<rect x="3" y="3" width="5" height="5" rx="1"/><rect x="9.5" y="3" width="5" height="5" rx="1"/><rect x="16" y="3" width="5" height="5" rx="1"/><rect x="3" y="9.5" width="5" height="5" rx="1"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><rect x="16" y="9.5" width="5" height="5" rx="1"/><rect x="3" y="16" width="5" height="5" rx="1"/><rect x="9.5" y="16" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/>',
+    m: '10 项',
+    s: '快捷入口'
+  },
+  notes: {
+    c: '#fbbf24',
+    i: '<path d="M4 5h16M4 10h16M4 15h11"/><path d="m16.5 20.5 3-3-2-2-3 3v2h2Z"/>',
+    m: '…',
+    s: '随手记'
+  }
+};
+
+function galleryGlyph(kind) {
+  const g = GLYPHS[kind];
+  if (!g) return '';
+  return `<span class="pk" style="--pk:${g.c}">
+    ${g.i ? `<span class="pk-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${g.i}</svg></span>` : ''}
+    <span class="pk-main">${g.m}</span>
+    <span class="pk-sub">${g.s}</span>
+  </span>`;
+}
+const MATERIAL_KEYS = ['glass', 'dusk', 'solid', 'spectrum'];
 const CORNER_KEYS = CORNERS.map(([k]) => k);
 
 const H = {
@@ -174,6 +238,13 @@ function applyMaterial() {
   document.body.dataset.mat = mat;
 }
 
+/** 添加组件页的材质按钮只切选中态，不重建整页预览 */
+function syncGalleryMaterial() {
+  $$('#gmat [data-setmat]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.setmat === H.cfg.material);
+  });
+}
+
 /** 把圆角预设写到根节点，CSS 变量据此切换形状与半径补偿。 */
 function applyCorners() {
   const key = CORNER_KEYS.includes(H.cfg?.corners) ? H.cfg.corners : 'continuous';
@@ -282,6 +353,8 @@ function renderWidgets() {
         meta = `${esc(H.cfg.weather?.admin || H.cfg.weather?.city || '未设置')}<br><em>双击桌面卡片可快速改地区</em>`;
       } else if (w.kind === 'clock') {
         meta = `显示秒：${H.cfg.show_seconds !== false ? '开' : '关'}<br><em>关掉秒后字号会自动放大一档</em>`;
+      } else if (w.kind === 'system') {
+        meta = `${esc(def.desc || '')}<br><em>Windows 快速启动开启时，关机不会让运行时长归零</em>`;
       }
 
       const canRemove = widgets.length > 1;
@@ -323,14 +396,14 @@ function renderGallery() {
     `<span class="lab">材质</span>` +
     MATERIALS.map(
       ([k, label]) =>
-        `<button class="matbtn ${k === H.cfg.material ? 'on' : ''}" data-setmat="${k}"><i></i>${label}</button>`
+        `<button class="matbtn ${k === H.cfg.material ? 'on' : ''}" data-setmat="${k}" data-m="${k}"><i></i>${label}</button>`
     ).join('');
 
   $('#ggrid').innerHTML = ORDER.filter((kind) => sizesOf(kind).includes(H.size))
     .map((kind) => {
       const d = REGISTRY[kind];
       return `<button class="gcard" data-kind="${kind}">
-          <div class="gprev"><div class="sk">${d.preview ? d.preview(H.size) : ''}</div></div>
+          <div class="gprev" data-kind="${kind}" data-size="${H.size}">${galleryGlyph(kind)}</div>
           <div class="gname">${esc(d.name)}<span class="add">＋ 添加</span></div>
           <div class="gdesc">${esc(d.desc || '')}</div>
         </button>`;
@@ -657,7 +730,10 @@ function bindEvents() {
     // 这条事件多半是「我们自己刚发出去的操作，桌面执行完又广播回来」。
     // 结构没变就只同步颜色和开关：否则每点一次开关/材质都重绘整个窗口。
     if (before === cfgSig(p)) {
-      if (matBefore !== p.material) renderMaterialRows();
+      if (matBefore !== p.material) {
+        renderMaterialRows();
+        syncGalleryMaterial();
+      }
       renderCorners();
       renderSwitches();
       return;
@@ -706,6 +782,7 @@ function setMaterial(mat) {
   // 除了让点击迟滞一下没有别的收益，这里只刷材质行自己的选中态。
   applyMaterial();
   renderMaterialRows();
+  syncGalleryMaterial();
   send({ type: 'set-material', material: mat });
 }
 

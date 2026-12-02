@@ -54,6 +54,9 @@ const SYSTEM_TARGET_LABEL = {
   clock: '时钟'
 };
 
+// 拖动卡片后浏览器仍可能补一个 click；记下刚被拖过的卡片，别让它误开系统界面。
+let suppressClick = { el: null, until: 0 };
+
 /* ============================ 启动 ============================ */
 
 // 截图模式下把未捕获异常记下来，随 dump 一起落盘
@@ -170,11 +173,13 @@ function syncCardMaterials() {
  *  单卡右键换的材质被这次全局操作覆盖掉，这是「所有元素一起改」的语义；
  *  之后仍可右键某张卡再单独换。 */
 function setGlobalMaterial(mat) {
-  if (!['glass', 'dusk', 'solid'].includes(mat)) return;
+  if (!['glass', 'dusk', 'solid', 'spectrum'].includes(mat)) return;
   S.cfg.material = mat;
   for (const w of S.cfg.widgets || []) w.material = '';
   applyMaterial();
   syncCardMaterials();
+  const pop = $('#launcher-pop');
+  if (pop && !pop.hidden) pop.dataset.material = mat;
   save();
   // 只切材质不是换壁纸：底图还在就直接用，不必再整屏抓一次
   ensureGlass();
@@ -391,6 +396,7 @@ function bindCard(el, w) {
       );
     el.addEventListener('click', (e) => {
       if (S.edit) return;
+      if (suppressClick.el === el && Date.now() < suppressClick.until) return;
       if (e.target.closest('textarea, input, button, select, a, [contenteditable="true"], .card-drag')) return;
       openSys();
     });
@@ -422,8 +428,8 @@ function openCardMenu(el, w, x, y) {
   // 材质：每张卡自己记，改一张不影响别的卡
   items.push({ sep: true });
   const curMat = w.material || S.cfg.material || 'glass';
-  items.push({ head: true, label: `材质 · ${{ glass: '玻璃', dusk: '暮色', solid: '石墨' }[curMat] || curMat}` });
-  for (const [k, label] of [['glass', '玻璃'], ['dusk', '暮色'], ['solid', '石墨']]) {
+  items.push({ head: true, label: `材质 · ${{ glass: '玻璃', dusk: '暮色', solid: '石墨', spectrum: '色谱' }[curMat] || curMat}` });
+  for (const [k, label] of [['glass', '玻璃'], ['dusk', '暮色'], ['solid', '石墨'], ['spectrum', '色谱']]) {
     items.push({
       label,
       disabled: k === curMat,
@@ -467,11 +473,11 @@ function setCardSize(el, w, size) {
 function setCardMaterial(el, w, material) {
   w.material = material;
   el.dataset.material = material;
-  // 切成玻璃/暮色时若手上还没有底图（之前全是石墨），补抓一次
-  if (material !== 'solid' && !S.shot) loadGlass();
+  // 切成玻璃/暮色时若手上还没有底图（之前全是石墨/色谱），补抓一次
+  if (material !== 'solid' && material !== 'spectrum' && !S.shot) loadGlass();
   else paintShotVars();
   save();
-  toast(`材质已换为${{ glass: '玻璃', dusk: '暮色', solid: '石墨' }[material]}`);
+  toast(`材质已换为${{ glass: '玻璃', dusk: '暮色', solid: '石墨', spectrum: '色谱' }[material]}`);
 }
 
 /* ---- 网格吸附 ----
@@ -565,6 +571,7 @@ function startDrag(e, el, w) {
   e.preventDefault();
   e.stopPropagation();
 
+  let moved = false;
   const sx = e.clientX;
   const sy = e.clientY;
   const origin = { x: w.x, y: w.y };
@@ -587,6 +594,7 @@ function startDrag(e, el, w) {
     }
     const dx = (ev.clientX - sx) / S.scale;
     const dy = (ev.clientY - sy) / S.scale;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
     const { xs, ys } = refLines(w.id);
 
     const nx = clamp(origin.x + dx, 0, S.design.w - w.w);
@@ -614,6 +622,7 @@ function startDrag(e, el, w) {
     } catch {
       /* 指针早没了也无所谓 */
     }
+    if (moved) suppressClick = { el, until: Date.now() + 250 };
     S.force = false;
     hideGuides();
     save();
@@ -791,8 +800,8 @@ const handlers = {
     // 面板没有自己的材质字段，材质只有全局一份：这里改的是全局，
     // 和组件库里的材质按钮、卡片右键的「材质」都是同一套值。
     items.push({ sep: true });
-    items.push({ head: true, label: `材质 · ${{ glass: '玻璃', dusk: '暮色', solid: '石墨' }[curMat] || curMat}` });
-    for (const [k, label] of [['glass', '玻璃'], ['dusk', '暮色'], ['solid', '石墨']]) {
+    items.push({ head: true, label: `材质 · ${{ glass: '玻璃', dusk: '暮色', solid: '石墨', spectrum: '色谱' }[curMat] || curMat}` });
+    for (const [k, label] of [['glass', '玻璃'], ['dusk', '暮色'], ['solid', '石墨'], ['spectrum', '色谱']]) {
       items.push({
         label,
         disabled: k === curMat,
@@ -1030,10 +1039,10 @@ function paintShotVars() {
 
 /** 有没有任何 surface 需要真实壁纸底图。
  *  全局材质决定收纳面板/弹层；卡片各有自己的材质，任一玻璃/暮色卡都要抓屏。
- *  全是无纹理的石墨时才省掉这一次抓屏。 */
+ *  全是无纹理的石墨 / 色谱时才省掉这一次抓屏（两者都不铺底图）。 */
 function needsShot() {
   if (!S.cfg.glass) return false;
-  if (S.cfg.material !== 'solid') return true; // 收纳面板跟随全局
+  if (S.cfg.material !== 'solid' && S.cfg.material !== 'spectrum') return true; // 收纳面板跟随全局
   return (S.cfg.widgets || []).some((w) => {
     const m = w.material || S.cfg.material;
     return m === 'glass' || m === 'dusk';
@@ -1084,7 +1093,7 @@ async function loadGlass() {
 /* ---- 自适应明暗：采样底图，壁纸偏暗时让「玻璃」翻深色 + 浅字 ----
    0.8 曾整套删掉，因为那时候只有全局材质，暗壁纸会把玻璃翻成石墨，
    用户以为材质选择器坏了。v0.9 改成组件级材质后，采样只作用于玻璃卡
-   （暮色/石墨由卡片自己的 data-material 决定，不受 tone 影响），老的
+   （暮色/石墨/色谱由卡片自己的 data-material 决定，不受 tone 影响），老的
    矛盾不存在了，于是把 0.7 这套观感请回来。 */
 
 let toneImage = null;
@@ -1563,6 +1572,8 @@ function openLauncherPop(w) {
   const top = Math.max(0, Math.min(w.y, S.design.h - 388));
   pop.style.left = `${left}px`;
   pop.style.top = `${top}px`;
+  // 弹层跟随这张卡的材质（单卡覆盖也认），而不是只跟全局 body
+  pop.dataset.material = w.material || S.cfg.material || 'glass';
   pop.hidden = false;
 
   pop.onclick = (ev) => {

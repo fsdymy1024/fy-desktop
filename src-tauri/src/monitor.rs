@@ -46,6 +46,7 @@ pub struct Metrics {
     pub link_speed: u64,
     pub link: Link,
     pub down_history: Vec<u64>,
+    pub up_history: Vec<u64>,
 }
 
 static LATENCY: AtomicU32 = AtomicU32::new(0);
@@ -298,6 +299,7 @@ pub fn spawn(app: AppHandle) {
         let (mut last_rx, mut last_tx) = total_bytes(&nets);
         let mut last_at = Instant::now();
         let mut history: VecDeque<u64> = VecDeque::with_capacity(HISTORY);
+        let mut up_history: VecDeque<u64> = VecDeque::with_capacity(HISTORY);
         let mut smooth_down = 0.0_f64;
         let mut smooth_up = 0.0_f64;
         let mut tick: u32 = 0;
@@ -342,6 +344,10 @@ pub fn spawn(app: AppHandle) {
             while history.len() > HISTORY {
                 history.pop_front();
             }
+            up_history.push_back(smooth_up.max(0.0) as u64);
+            while up_history.len() > HISTORY {
+                up_history.pop_front();
+            }
 
             let total_mem = sys.total_memory().max(1);
             let (ip, iface) = net_identity(&nets);
@@ -360,6 +366,7 @@ pub fn spawn(app: AppHandle) {
                 link_speed: rate,
                 link: wifi_link(),
                 down_history: history.iter().copied().collect(),
+                up_history: up_history.iter().copied().collect(),
             };
 
             if tick == 1 {

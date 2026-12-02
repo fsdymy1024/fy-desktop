@@ -410,6 +410,7 @@ body[data-glass="1"] .surface::before {
 .ck {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 14px;
   height: 100%;
 }
@@ -717,10 +718,14 @@ body[data-glass="1"] .surface::before {
   font-variant-numeric: tabular-nums;
 }
 
+.net-num b.down,
+.net-num em.downU {
+  color: #3d8bf0;
+}
+
 .net-num em {
   font-style: normal;
   font-size: 9.5px;
-  color: var(--ink3);
 }
 
 .net-up {
@@ -729,12 +734,16 @@ body[data-glass="1"] .surface::before {
   gap: 3px;
   margin-top: 4px;
   font-size: 9.5px;
-  color: var(--ink3);
+  color: #a98a76;
   font-variant-numeric: tabular-nums;
 }
 
-.net-up b {
-  color: var(--ink2);
+.net-up b.up,
+.net-up .upU {
+  color: #a98a76;
+}
+
+.net-up b.up {
   font-weight: 600;
 }
 
@@ -960,26 +969,37 @@ body[data-glass="1"] .surface::before {
 }
 
 /* ---- 时钟 ---- */
-/* 小：表盘收起，只留数字时间 + 日期 */
-.card[data-kind="clock"][data-size="s"] .ck-dial-slot {
-  display: none;
-}
-
+/* 小：只留表盘 + 日期/星期，不放数字时间 */
 .card[data-kind="clock"][data-size="s"] .ck {
+  flex-direction: column;
   justify-content: center;
+  gap: 2px;
 }
 
-.card[data-kind="clock"][data-size="s"] .ck-time {
-  /* 102 宽扣掉内边距只剩 76：「23:29」再加秒必须缩到这个字号才不顶出去 */
-  font-size: 22px;
+.card[data-kind="clock"][data-size="s"] .ck-dial-slot {
+  /* 容器取缩放后的实际尺寸，scale 从左上角展开才能刚好填满并整体居中 */
+  width: 62px;
+  height: 62px;
+  overflow: hidden;
 }
 
-.card[data-kind="clock"][data-size="s"] .ck-time small {
-  font-size: 9px;
+.card[data-kind="clock"][data-size="s"] .ck-dial {
+  transform: scale(0.82);
+  transform-origin: top left;
 }
 
+.card[data-kind="clock"][data-size="s"] .ck-side {
+  align-items: center;
+  gap: 0;
+}
+
+.card[data-kind="clock"][data-size="s"] .ck-time,
 .card[data-kind="clock"][data-size="s"] .ck-zone {
   display: none;
+}
+
+.card[data-kind="clock"][data-size="s"] .ck-date {
+  font-size: 10px;
 }
 
 .card[data-kind="clock"][data-size="l"] .ck-time {
@@ -1585,7 +1605,7 @@ body[data-edit="1"] .panel:active {
   display: none;
 }
 
-/* 窗口配色由 data-mat 决定，三种材质各一套变量。
+/* 窗口配色由 data-mat 决定，四种材质各一套变量。
    这样切材质时不用重建 DOM，整窗的底色、边框、预览、按钮一起跟着走。 */
 .gal {
   --gal-bg: rgba(255, 252, 248, 0.97);
@@ -1662,6 +1682,23 @@ body[data-edit="1"] .panel:active {
   --prev-ink: rgba(248, 246, 243, 0.94);
   --prev-sub: rgba(248, 246, 243, 0.48);
   border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 40px 80px -36px rgba(0, 0, 0, 0.95);
+}
+
+/* 色谱：预览底色跟着组件自己的主题走，实际配色见 .card[data-material="spectrum"] */
+.gal[data-mat="spectrum"] {
+  --gal-bg: rgba(24, 28, 40, 0.97);
+  --gal-ink: rgba(246, 249, 255, 0.95);
+  --gal-ink2: rgba(246, 249, 255, 0.58);
+  --gal-ink3: rgba(246, 249, 255, 0.36);
+  --gal-line: rgba(255, 255, 255, 0.1);
+  --gal-card: rgba(255, 255, 255, 0.055);
+  --gal-hover: rgba(140, 190, 255, 0.12);
+  --prev-a: #2c3850;
+  --prev-b: #101828;
+  --prev-ink: rgba(255, 255, 255, 0.94);
+  --prev-sub: rgba(255, 255, 255, 0.55);
+  border-color: rgba(160, 190, 255, 0.14);
   box-shadow: 0 40px 80px -36px rgba(0, 0, 0, 0.95);
 }
 
@@ -1754,6 +1791,10 @@ body[data-edit="1"] .panel:active {
 
 .matbtn[data-mat="solid"] i {
   background: linear-gradient(145deg, #5c6167 0%, #3a3d41 60%, #26282b 100%);
+}
+
+.matbtn[data-mat="spectrum"] i {
+  background: linear-gradient(135deg, #4aa3ff 0%, #a78bfa 34%, #34d399 67%, #fbbf24 100%);
 }
 
 .matbtn:hover {
@@ -2070,7 +2111,8 @@ body[data-edit="1"] .panel:active {
    demo 的关键和「白雾玻璃」相反：膜是深色的，卡面颜色 = 背景被压暗后的颜色，
    所以任何壁纸上都是深玻璃 + 白字，可读性天然稳（即 Atrium「暮色」的逻辑）。 */
 body[data-material="glass"],
-.card[data-material="glass"] {
+.card[data-material="glass"],
+#launcher-pop[data-material="glass"] {
   --ink: rgba(236, 242, 250, 0.95);
   --ink2: rgba(236, 242, 250, 0.66);
   --ink3: rgba(236, 242, 250, 0.45);
@@ -2143,7 +2185,8 @@ body[data-material="glass"] .panel .cell.empty .ic,
    变量同时挂到卡片自身（.card[data-material]）——每张卡按自己的材质上色，
    body 那条只管收纳面板 / 弹层这些跟随全局的表面。 */
 body[data-material="dusk"],
-.card[data-material="dusk"] {
+.card[data-material="dusk"],
+#launcher-pop[data-material="dusk"] {
   --ink: rgba(255, 250, 244, 0.94);
   --ink2: rgba(255, 250, 244, 0.62);
   --ink3: rgba(255, 250, 244, 0.40);
@@ -2249,7 +2292,8 @@ body[data-tone="dark"][data-material="glass"] .panel::before {
    和「暮色」的区别：暮色仍然是壁纸的模糊影子（颜色跟着壁纸跑），
    石墨是一块不带任何纹理的中性色。 */
 body[data-material="solid"],
-.card[data-material="solid"] {
+.card[data-material="solid"],
+#launcher-pop[data-material="solid"] {
   --ink: rgba(246, 242, 236, 0.95);
   --ink2: rgba(246, 242, 236, 0.66);
   --ink3: rgba(246, 242, 236, 0.44);
@@ -2317,6 +2361,167 @@ body[data-material="solid"] .bar {
 
 body[data-material="solid"] .cell.empty .ic {
   background: rgba(255, 255, 255, 0.04);
+}
+
+/* 色谱：卡面仍是透明玻璃（和玻璃材质同一套 --fill / --veil / 底图），
+   颜色只给文字与图形：--tint-1 主文字、--tint-2 次级与折线、--tint-3 点缀。
+   每个组件三色，由下面的 data-kind 规则各自指定。 */
+body[data-material="spectrum"],
+.card[data-material="spectrum"],
+#launcher-pop[data-material="spectrum"] {
+  --ink: rgba(238, 243, 250, 0.95);
+  --ink2: rgba(238, 243, 250, 0.66);
+  --ink3: rgba(238, 243, 250, 0.45);
+  --tint-1: #93c5fd;
+  --tint-2: #60a5fa;
+  --tint-3: #bfdbfe;
+  --glow-1: rgba(59, 130, 246, 0.3);
+  --glow-2: rgba(147, 197, 253, 0.22);
+  --glow-3: rgba(14, 165, 233, 0.18);
+  --line: rgba(255, 255, 255, 0.11);
+  --fill: rgba(16, 24, 38, 0.62);
+  --fill-2: rgba(16, 24, 38, 0.76);
+  --veil: rgba(10, 18, 30, 0.42);
+  --stroke: rgba(255, 255, 255, 0.14);
+  --halo: 0 1px 4px rgba(0, 0, 0, 0.6), 0 0 2px rgba(0, 0, 0, 0.5);
+  --edge: inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    inset 1px 0 0 rgba(255, 255, 255, 0.1),
+    inset -1px 0 0 rgba(255, 255, 255, 0.1);
+  --shadow: 0 20px 42px -26px rgba(0, 0, 0, 0.78), 0 3px 8px -4px rgba(0, 0, 0, 0.45);
+  --pop-bg: rgba(26, 34, 48, 0.985);
+  --pop-bd: rgba(255, 255, 255, 0.12);
+  --pop-ink: rgba(246, 249, 255, 0.94);
+  --pop-ink2: rgba(246, 249, 255, 0.6);
+  --pop-ink3: rgba(246, 249, 255, 0.42);
+  --pop-line: rgba(255, 255, 255, 0.12);
+  --pop-hover: rgba(140, 190, 255, 0.14);
+  --pop-ink-hl: #8cbcfa;
+  --pop-btn: rgba(255, 255, 255, 0.1);
+  --pop-btn-hover: rgba(255, 255, 255, 0.17);
+  --pop-field: rgba(255, 255, 255, 0.09);
+  color: var(--ink);
+}
+
+body[data-material="spectrum"] .panel,
+.card[data-material="spectrum"] {
+  background: var(--fill);
+  border-color: var(--stroke);
+  box-shadow: var(--edge);
+}
+
+/* 彩色折射光：盖在透明玻璃上的一层光晕，不是给卡片上实色底。
+   screen 混合让光只提亮玻璃与底图，文字在 z-index 2 的 .body 里不受影响。 */
+.card[data-material="spectrum"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 1;
+  mix-blend-mode: screen;
+  background-image: radial-gradient(140% 100% at 2% -12%, var(--glow-1) 0%, transparent 62%),
+    radial-gradient(120% 95% at 104% 112%, var(--glow-2) 0%, transparent 60%),
+    linear-gradient(115deg, transparent 38%, var(--glow-3) 100%);
+}
+
+body[data-material="spectrum"] .cell,
+.card[data-material="spectrum"] .cell {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+body[data-material="spectrum"] .cell:hover,
+.card[data-material="spectrum"] .cell:hover {
+  background: rgba(255, 255, 255, 0.17);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+body[data-material="spectrum"] .iconbtn,
+body[data-material="spectrum"] .ghost,
+.card[data-material="spectrum"] .iconbtn,
+.card[data-material="spectrum"] .ghost {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+body[data-material="spectrum"] .bar,
+.card[data-material="spectrum"] .bar {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* 每个组件自己的三色折射光：--glow-1/2/3。文字仍是普通浅色，不跟着染色。 */
+.card[data-material="spectrum"][data-kind="weather"] {
+  --tint-1: #93c5fd;
+  --tint-2: #60a5fa;
+  --tint-3: #bfdbfe;
+  --glow-1: rgba(59, 130, 246, 0.32);
+  --glow-2: rgba(147, 197, 253, 0.24);
+  --glow-3: rgba(14, 165, 233, 0.2);
+  --stroke: rgba(147, 197, 253, 0.26);
+}
+.card[data-material="spectrum"][data-kind="clock"] {
+  --tint-1: #c4b5fd;
+  --tint-2: #a78bfa;
+  --tint-3: #ddd6fe;
+  --glow-1: rgba(139, 92, 246, 0.32);
+  --glow-2: rgba(196, 181, 253, 0.24);
+  --glow-3: rgba(168, 85, 247, 0.2);
+  --stroke: rgba(196, 181, 253, 0.26);
+}
+.card[data-material="spectrum"][data-kind="digital"] {
+  --tint-1: #7dd3fc;
+  --tint-2: #38bdf8;
+  --tint-3: #bae6fd;
+  --glow-1: rgba(56, 189, 248, 0.32);
+  --glow-2: rgba(125, 211, 252, 0.24);
+  --glow-3: rgba(14, 165, 233, 0.2);
+  --stroke: rgba(125, 211, 252, 0.26);
+}
+.card[data-material="spectrum"][data-kind="calendar"] {
+  --tint-1: #fdba74;
+  --tint-2: #fb923c;
+  --tint-3: #fed7aa;
+  --glow-1: rgba(251, 146, 60, 0.32);
+  --glow-2: rgba(253, 186, 116, 0.24);
+  --glow-3: rgba(234, 88, 12, 0.2);
+  --stroke: rgba(253, 186, 116, 0.26);
+}
+.card[data-material="spectrum"][data-kind="system"] {
+  --tint-1: #6ee7b7;
+  --tint-2: #34d399;
+  --tint-3: #a7f3d0;
+  --glow-1: rgba(52, 211, 153, 0.32);
+  --glow-2: rgba(110, 231, 183, 0.24);
+  --glow-3: rgba(5, 150, 105, 0.2);
+  --stroke: rgba(110, 231, 183, 0.26);
+}
+.card[data-material="spectrum"][data-kind="network"] {
+  --tint-1: #67e8f9;
+  --tint-2: #22d3ee;
+  --tint-3: #a5f3fc;
+  --glow-1: rgba(34, 211, 238, 0.32);
+  --glow-2: rgba(103, 232, 249, 0.24);
+  --glow-3: rgba(8, 145, 178, 0.2);
+  --stroke: rgba(103, 232, 249, 0.26);
+}
+.card[data-material="spectrum"][data-kind="launcher"] {
+  --tint-1: #cbd5e1;
+  --tint-2: #94a3b8;
+  --tint-3: #e2e8f0;
+  --glow-1: rgba(148, 163, 184, 0.28);
+  --glow-2: rgba(203, 213, 225, 0.2);
+  --glow-3: rgba(100, 116, 139, 0.16);
+  --stroke: rgba(203, 213, 225, 0.22);
+}
+.card[data-material="spectrum"][data-kind="notes"] {
+  --tint-1: #fde68a;
+  --tint-2: #fbbf24;
+  --tint-3: #fef08a;
+  --glow-1: rgba(251, 191, 36, 0.32);
+  --glow-2: rgba(253, 230, 138, 0.24);
+  --glow-3: rgba(217, 119, 6, 0.2);
+  --stroke: rgba(253, 230, 138, 0.26);
 }
 
 /* 卡片背后偏暗时自动切浅色字（由前端采样底图后加 .on-dark） */
