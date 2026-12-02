@@ -245,6 +245,11 @@ body[data-glass="1"] .surface::before {
   cursor: grabbing;
 }
 
+/* perf 卡只有 42 高，拖拽条压到 8px，别盖住指标名 */
+.card[data-kind="perf"] .card-drag {
+  height: 8px;
+}
+
 /* 点一下能打开系统界面的卡片；编辑态的 cursor: grab 特异性更高，会覆盖它 */
 .card[data-opener="1"] {
   cursor: pointer;
@@ -555,6 +560,91 @@ body[data-glass="1"] .surface::before {
   background: var(--accent);
   color: #fff;
   font-weight: 600;
+}
+
+/* --- 游戏性能：横排指标条 --- */
+/* 每个指标一列，列宽固定、格子铺满整卡；卡片高度按两行文字 + 一点上下留白，
+   所以这里把卡片内边距去掉，上下留白交给 .pf-item 自己控制。 */
+.card[data-kind="perf"] > .body {
+  padding: 0;
+}
+
+.pf-row {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.pf-item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  /* 上下只留 3px，文字几乎贴着卡片边 */
+  gap: 2px;
+  padding: 3px 5px;
+  /* 相邻格子共用一条分隔线：只画左边框，格子之间不留缝 */
+  border-left: 1px solid rgba(120, 90, 70, .16);
+}
+
+.pf-item:first-child {
+  border-left: 0;
+}
+
+.pf-n {
+  font-size: 9px;
+  line-height: 1;
+  color: var(--ink3);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-v {
+  display: flex;
+  align-items: baseline;
+  gap: 1px;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pf-v small {
+  font-size: 7.5px;
+  font-weight: 400;
+  color: var(--ink3);
+}
+
+.pf-item.na {
+  opacity: .55;
+}
+
+.pf-item.na .pf-v {
+  font-size: 11px;
+  color: var(--ink3);
+}
+
+.pf-item.fps {
+  background: rgba(226, 98, 44, .12);
+}
+
+.pf-item.fps .pf-v {
+  color: #f0a267;
+}
+
+.pf-empty {
+  margin: auto;
+  font-size: 10px;
+  color: var(--ink3);
 }
 
 /* --- 系统监视 --- */
@@ -895,6 +985,14 @@ body[data-glass="1"] .surface::before {
   gap: 1px;
 }
 
+/* 小号内容宽只有 102-26=76px：「最高 21° · 最低 12°」按 9.5px 会折成两行，
+   缩到 8px + 不换行，才刚好一排装下。 */
+.card[data-kind="weather"][data-size="s"] .wx-hilo {
+  font-size: 8px;
+  letter-spacing: -0.15px;
+  white-space: nowrap;
+}
+
 /* 中：高度从 120 收到 100，逐时行与气温都得压薄一档才塞得进 76 的内容高 */
 .card[data-kind="weather"][data-size="m"] .wx-head {
   font-size: 10px;
@@ -1132,6 +1230,15 @@ body[data-glass="1"] .surface::before {
 /* 小号只有 102 宽，徽标放不下「链路 + 速率」两段，速率让位 */
 .card[data-kind="network"][data-size="s"] .net-link .rate {
   display: none;
+}
+
+/* 小号上行行：内容宽只有 76px，三位数 + KB/s、MB/s 时 9.5px 会顶出卡片，
+   缩到 8px 并禁止换行，「↑ 上行 1023 MB/s」实测约 69px，一排能完整放下 */
+.card[data-kind="network"][data-size="s"] .net-up {
+  font-size: 8px;
+  gap: 2px;
+  letter-spacing: -0.1px;
+  white-space: nowrap;
 }
 
 .card[data-kind="network"][data-size="l"] .net-mid {

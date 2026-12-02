@@ -44,6 +44,18 @@ pub struct Metrics {
     /// 出口网卡的协商速率（bps），0 表示取不到。
     /// 有线是自协商结果（100M / 1G / 2.5G），Wi-Fi 是当前物理层速率。
     pub link_speed: u64,
+    /// 提权助手送来的真实传感器值；未授权或采不到时是 null。
+    #[serde(rename = "cpuTemp", default)]
+    pub cpu_temp: Option<f32>,
+    #[serde(rename = "diskTemp", default)]
+    pub disk_temp: Option<f32>,
+    #[serde(default)]
+    pub gpu: Option<f32>,
+    #[serde(rename = "gpuTemp", default)]
+    pub gpu_temp: Option<f32>,
+    /// 提权助手 ETW 采到的前景窗口 FPS；没有 Present 事件时是 null。
+    #[serde(default)]
+    pub fps: Option<f32>,
     pub link: Link,
     pub down_history: Vec<u64>,
     pub up_history: Vec<u64>,
@@ -352,6 +364,7 @@ pub fn spawn(app: AppHandle) {
             let total_mem = sys.total_memory().max(1);
             let (ip, iface) = net_identity(&nets);
             let rate = link_speed(&nets, &iface);
+            let sensor = crate::sensors::latest().unwrap_or_default();
             let metrics = Metrics {
                 cpu: sys.global_cpu_usage().clamp(0.0, 100.0),
                 mem: (sys.used_memory() as f64 / total_mem as f64 * 100.0) as f32,
@@ -364,6 +377,11 @@ pub fn spawn(app: AppHandle) {
                 ip,
                 iface,
                 link_speed: rate,
+                cpu_temp: sensor.cpu_temp,
+                disk_temp: sensor.disk_temp,
+                gpu: sensor.gpu,
+                gpu_temp: sensor.gpu_temp,
+                fps: sensor.fps,
                 link: wifi_link(),
                 down_history: history.iter().copied().collect(),
                 up_history: up_history.iter().copied().collect(),

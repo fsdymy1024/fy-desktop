@@ -3,7 +3,7 @@
 //! v0.1 实测 Open-Meteo 在这台机器的网络上超时，而 wttr.in 可达，
 //! 所以两条链路都要能用，不能只写一条。
 
-use crate::config::Config;
+use crate::config::{Config, WeatherCfg};
 use serde::Serialize;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -21,6 +21,8 @@ pub struct Hour {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Weather {
+    /// 这份数据属于哪个地区（WeatherCfg::id）。前端按它分发给每张天气卡。
+    pub region: String,
     pub city: String,
     /// 省 · 市 · 区，前端做悬停提示
     pub admin: String,
@@ -33,15 +35,27 @@ pub struct Weather {
     pub source: String,
 }
 
-static LATEST: Mutex<Option<Weather>> = Mutex::new(None);
+/// 每个地区各自缓存一份。用户可能同时开着「家」「公司」两张天气卡。
+static LATEST: Mutex<Vec<Weather>> = Mutex::new(Vec::new());
 
-pub fn latest() -> Option<Weather> {
-    LATEST.lock().ok().and_then(|g| g.clone())
+pub fn latest_all() -> Vec<Weather> {
+    LATEST.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
 pub fn store(w: &Weather) {
     if let Ok(mut g) = LATEST.lock() {
-        *g = Some(w.clone());
+        if let Some(slot) = g.iter_mut().find(|x| x.region == w.region) {
+            *slot = w.clone();
+        } else {
+            g.push(w.clone());
+        }
+    }
+}
+
+/// 地区被删掉后把它的缓存一起清掉，免得以后复用同一个 id 时先闪一下旧数据。
+pub fn forget(region: &str) {
+    if let Ok(mut g) = LATEST.lock() {
+        g.retain(|x| x.region != region);
     }
 }
 
@@ -83,7 +97,7 @@ fn hour_key(s: &str) -> Option<&str> {
     s.get(0..13)
 }
 
-async fn try_open_meteo(cfg: &Config) -> Option<Weather> {
+async fn try_open_meteo(place: &WeatherCfg) -> Option<Weather> {
     // forecast_days 必须是 2：只要 1 天的话，22 点以后 hourly 数组只剩 2 格，
     // 「未来 6 小时」会被截成「今天剩下的小时」。跨天是常态，不是边界情况。
     let url = format!(
@@ -92,7 +106,7 @@ async fn try_open_meteo(cfg: &Config) -> Option<Weather> {
          &hourly=temperature_2m,weather_code\
          &daily=temperature_2m_max,temperature_2m_min\
          &forecast_days=2&timezone=auto",
-        cfg.weather.lat, cfg.weather.lon
+        place.lat, place.lon
     );
     let v: serde_json::Value = crate::http::get(&url, Duration::from_secs(6))
         .send()
@@ -156,8 +170,9 @@ async fn try_open_meteo(cfg: &Config) -> Option<Weather> {
     }
 
     Some(Weather {
-        city: cfg.weather.city.clone(),
-        admin: cfg.weather.admin.clone(),
+        region: place.id.clone(),
+        city: place.city.clone(),
+        admin: place.admin.clone(),
         temp: temp.round() as i32,
         cond: cond.into(),
         icon: icon.into(),
@@ -200,10 +215,10 @@ fn num(v: Option<&serde_json::Value>) -> Option<f64> {
     v.as_str()?.trim().parse::<f64>().ok()
 }
 
-async fn try_wttr(cfg: &Config) -> Option<Weather> {
+async fn try_wttr(place: &WeatherCfg) -> Option<Weather> {
     let url = format!(
         "https://wttr.in/{},{}?format=j1&lang=zh",
-        cfg.weather.lat, cfg.weather.lon
+        place.lat, place.lon
     );
     let v: serde_json::Value = crate::http::get(&url, Duration::from_secs(8))
         .send()
@@ -268,8 +283,9 @@ async fn try_wttr(cfg: &Config) -> Option<Weather> {
         .unwrap_or(temp);
 
     Some(Weather {
-        city: cfg.weather.city.clone(),
-        admin: cfg.weather.admin.clone(),
+        region: place.id.clone(),
+        city: place.city.clone(),
+        admin: place.admin.clone(),
         temp,
         cond: desc,
         icon: icon.into(),
@@ -280,15 +296,15 @@ async fn try_wttr(cfg: &Config) -> Option<Weather> {
     })
 }
 
-pub async fn fetch(cfg: &Config) -> Option<Weather> {
-    if let Some(w) = try_open_meteo(cfg).await {
+pub async fn fetch(place: &WeatherCfg) -> Option<Weather> {
+    if let Some(w) = try_open_meteo(place).await {
         return Some(w);
     }
-    try_wttr(cfg).await
+    try_wttr(place).await
 }
 
-/// 后台每 15 分钟刷新一次，首次立刻拉。
-/// 每轮都从共享状态读配置，用户在设置里换了地区不必重启进程。
+/// 后台每 15 分钟把每个地区刷一遍，首次立刻拉。
+/// 每轮都从共享状态读配置，用户在设置里增删地区、换地区都不必重启进程。
 pub fn spawn(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
@@ -300,16 +316,18 @@ pub fn spawn(app: AppHandle) {
                 Some(s) => s.config(),
                 None => Config::default_for(1920.0, 1080.0),
             };
-            let got = fetch(&cfg).await;
-            match got {
-                Some(w) => {
-                    eprintln!("[weather] {} {}° 来源 {}", w.city, w.temp, w.source);
-                    store(&w);
-                    let _ = app.emit("weather", &w);
-                }
-                None => {
-                    eprintln!("[weather] 两个源都失败");
-                    let _ = app.emit("weather:error", ());
+            for place in &cfg.weather_regions {
+                // 一个地区失败不影响其它地区：网络抖动时各自回退各自的数据源
+                match fetch(place).await {
+                    Some(w) => {
+                        eprintln!("[weather] {} {}° 来源 {}", w.city, w.temp, w.source);
+                        store(&w);
+                        let _ = app.emit("weather", &w);
+                    }
+                    None => {
+                        eprintln!("[weather] {} 两个源都失败", place.city);
+                        let _ = app.emit("weather:error", serde_json::json!({ "region": place.id }));
+                    }
                 }
             }
             tokio_sleep(crate::consts::WEATHER_INTERVAL).await;

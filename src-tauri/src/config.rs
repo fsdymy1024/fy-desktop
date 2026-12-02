@@ -37,9 +37,20 @@ pub fn dims(size: &str) -> (f64, f64) {
 pub fn sizes_for(kind: &str) -> &'static [&'static str] {
     match kind {
         "notes" => &["m", "l"],
-        "launcher" | "calendar" => &["m"],
+        "launcher" | "calendar" | "perf" => &["m"],
         _ => &["s", "m"],
     }
+}
+
+/// 性能卡片：每个指标一列，列宽 = PERF_CELL，卡片宽 = 所有列宽之和；
+/// 高度不跟列宽挂钩，按「两行文字 + 一点上下留白」算，贴着内容走。
+/// 与前端 widgets.js 的 perfDims() 是同一套数，normalize 用它重算 w/h。
+pub const PERF_CELL: f64 = 54.0;
+/// 6px 上留白 + 指标名(≈10px) + 2px 间隙 + 数值(15px) + 6px 下留白 ≈ 39，取 42 吸附网格
+pub const PERF_ROW_H: f64 = 42.0;
+pub fn perf_dims(count: usize) -> (f64, f64) {
+    let n = count.min(12).max(1) as f64;
+    (n * PERF_CELL, PERF_ROW_H)
 }
 
 pub fn default_size(kind: &str) -> &'static str {
@@ -64,6 +75,14 @@ pub struct WidgetCfg {
     /// glass | dusk | solid | spectrum。空 = 跟随全局 cfg.material（老配置兼容）
     #[serde(default)]
     pub material: String,
+    /// perf 组件横排显示的指标 key（cpu / mem / fps 等）。空 = 用默认三项。
+    /// 老配置没有这个字段，serde default 保证升级后不丢。
+    #[serde(default)]
+    pub metrics: Vec<String>,
+    /// 天气组件用的地区 id（见 `Config::weather_regions`）。
+    /// 空或指向已删除的地区 = 跟随第一个地区。
+    #[serde(default)]
+    pub weather_region: String,
 }
 
 fn d_size() -> String {
@@ -97,6 +116,9 @@ pub struct OrganizerCfg {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WeatherCfg {
+    /// 地区 id（r1、r2…），天气组件靠它挑地区。老配置没有，normalize 补上。
+    #[serde(default)]
+    pub id: String,
     pub lat: f64,
     pub lon: f64,
     /// 末级地名，卡片标题显示它（如「西湖区」）
@@ -128,6 +150,12 @@ pub struct Config {
     #[serde(default)]
     pub widgets: Vec<WidgetCfg>,
     pub organizer: OrganizerCfg,
+    /// 天气地区列表。每张天气卡按 `WidgetCfg::weather_region` 取其中一个；
+    /// 后端按地区各自缓存一份天气，改动列表不必重启进程。
+    #[serde(default)]
+    pub weather_regions: Vec<WeatherCfg>,
+    /// 旧版单地区配置：只在升级时用来迁进 `weather_regions`，
+    /// normalize 之后始终等于第一个地区，旧代码读它也不会错。
     #[serde(default = "d_weather")]
     pub weather: WeatherCfg,
     #[serde(default)]
@@ -143,6 +171,9 @@ pub struct Config {
     /// 启动后自动去 GitHub 看一眼有没有新版本（只提示，不自动替换）
     #[serde(default = "d_true")]
     pub auto_update: bool,
+    /// 是否已授予硬件传感器访问权限。未授予时 perf 组件把温度 / GPU 显示为 N/A。
+    #[serde(default)]
+    pub perf_admin: bool,
     /// 备忘录内容，键是组件 id。
     ///
     /// 以前存在 WebView 的 localStorage 里：组件被移除后条目残留、WebView2 清理
@@ -165,6 +196,7 @@ fn d_true() -> bool {
 }
 fn d_weather() -> WeatherCfg {
     WeatherCfg {
+        id: "r1".into(),
         lat: 31.2304,
         lon: 121.4737,
         city: "上海".into(),
@@ -223,6 +255,7 @@ impl Config {
                 root: String::new(),
                 enabled: true,
             },
+            weather_regions: vec![d_weather()],
             weather: d_weather(),
             // 桌面小组件装完就该跟着系统起来，默认开；托盘里随时能关。
             autostart: true,
@@ -230,6 +263,7 @@ impl Config {
             show_labels: true,
             show_seconds: true,
             auto_update: true,
+            perf_admin: false,
             notes: BTreeMap::new(),
             launcher_favorites: d_launcher_favorites(),
         }
@@ -248,6 +282,8 @@ fn widget(kind: &str, x: f64, y: f64) -> WidgetCfg {
         w,
         h,
         material: String::new(),
+        metrics: Vec::new(),
+        weather_region: String::new(),
     }
 }
 
@@ -310,6 +346,9 @@ pub fn load_or_default(design_w: f64, design_h: f64) -> Config {
                 cfg.organizer.x = (right - ORG_W).max(0.0);
             }
             cfg.version = CONFIG_VERSION;
+            // 老配置只有单份 weather：启动时就并进地区列表，
+            // 否则后台天气循环会因为没有地区而一份都不拉。
+            normalize_weather(&mut cfg);
             return cfg;
         }
         // 配置坏了不至于打不开：备份一份再重建
@@ -399,6 +438,64 @@ fn normalize_groups(groups: &mut Vec<GroupCfg>) {
     });
 }
 
+/// 天气地区与组件绑定。
+///
+/// 老配置只有单份 `weather`，先并进列表；之后列表才是唯一事实来源，
+/// `weather` 只做第一个地区的镜像，旧代码读它不会读错。
+fn normalize_weather(cfg: &mut Config) {
+    if cfg.weather_regions.is_empty() {
+        let mut w = cfg.weather.clone();
+        if w.city.trim().is_empty()
+            || !(-90.0..=90.0).contains(&w.lat)
+            || !(-180.0..=180.0).contains(&w.lon)
+        {
+            w = d_weather();
+        }
+        w.id = "r1".into();
+        cfg.weather_regions.push(w);
+    }
+
+    let mut seen: Vec<String> = Vec::new();
+    let mut next_id = 1usize;
+    cfg.weather_regions.retain_mut(|r| {
+        if !(-90.0..=90.0).contains(&r.lat) || !(-180.0..=180.0).contains(&r.lon) {
+            return false;
+        }
+        r.city = r.city.trim().to_string();
+        r.admin = r.admin.trim().to_string();
+        if r.city.is_empty() {
+            return false;
+        }
+        let mut id = r.id.trim().to_string();
+        if id.is_empty() || seen.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+            loop {
+                id = format!("r{next_id}");
+                next_id += 1;
+                if !seen.iter().any(|x| x.eq_ignore_ascii_case(&id)) {
+                    break;
+                }
+            }
+        }
+        r.id = id.clone();
+        seen.push(id);
+        true
+    });
+    if cfg.weather_regions.is_empty() {
+        cfg.weather_regions.push(d_weather());
+    }
+
+    cfg.weather = cfg.weather_regions[0].clone();
+
+    // 天气组件指向已删除的地区时回落到第一个地区：删地区不必再改组件配置
+    let first = cfg.weather_regions[0].id.clone();
+    let ids: Vec<String> = cfg.weather_regions.iter().map(|r| r.id.clone()).collect();
+    for w in cfg.widgets.iter_mut() {
+        if w.kind == "weather" && !ids.iter().any(|x| x == &w.weather_region) {
+            w.weather_region = first.clone();
+        }
+    }
+}
+
 /// 把前端回传的整份配置按「不信任」处理：越界坐标夹回屏幕、非法枚举回退默认、
 /// 多余的字段丢掉。宁可丢一个字段，也不要一个坏值反复落盘。
 pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
@@ -426,7 +523,12 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
         if !allowed.contains(&w.size.as_str()) {
             w.size = default_size(&w.kind).to_string();
         }
-        let (cw, ch) = dims(&w.size);
+        // perf 是动态尺寸：宽度跟指标数走，不能被 dims(size) 拉回中号固定宽
+        let (cw, ch) = if w.kind == "perf" {
+            perf_dims(w.metrics.len())
+        } else {
+            dims(&w.size)
+        };
         w.w = cw;
         w.h = ch;
         w.x = clamp_num(w.x, 0.0, (dw - cw).max(0.0), 0.0).round();
@@ -470,9 +572,7 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
         }
     };
 
-    if !(-90.0..=90.0).contains(&cfg.weather.lat) || !(-180.0..=180.0).contains(&cfg.weather.lon) {
-        cfg.weather = d_weather();
-    }
+    normalize_weather(cfg);
 
     // 备忘录键跟着组件走：组件删了正文也不该一直躺在配置里
     let ids: Vec<String> = cfg.widgets.iter().map(|w| w.id.clone()).collect();
@@ -502,6 +602,27 @@ mod tests {
         assert!(w.x >= 0.0 && w.x + w.w <= 1920.0);
         assert!(w.y >= 0.0);
         assert_eq!((w.w, w.h), dims(&w.size));
+    }
+
+    #[test]
+    fn normalize_keeps_perf_width_in_sync_with_metrics() {
+        let mut c = sample();
+        c.widgets.push(WidgetCfg {
+            id: "perf-1".into(),
+            kind: "perf".into(),
+            x: 20.0,
+            y: 24.0,
+            size: "m".into(),
+            w: 210.0,
+            h: 102.0,
+            material: String::new(),
+            metrics: vec!["cpu".into(), "mem".into(), "fps".into()],
+            weather_region: String::new(),
+        });
+        normalize(&mut c, 1920.0, 1080.0);
+        let w = c.widgets.last().unwrap();
+        assert_eq!((w.w, w.h), perf_dims(3));
+        assert!(w.w < 210.0, "3 个指标不该占满中号卡的宽度");
     }
 
     #[test]
@@ -545,6 +666,65 @@ mod tests {
         normalize(&mut c, 1920.0, 1080.0);
         assert!(c.weather.lat.abs() <= 90.0);
         assert!(c.weather.lon.abs() <= 180.0);
+    }
+
+    #[test]
+    fn normalize_migrates_single_weather_into_regions() {
+        let mut c = sample();
+        c.weather_regions.clear();
+        c.weather = WeatherCfg {
+            id: String::new(),
+            lat: 30.2617,
+            lon: 120.1257,
+            city: "西湖区".into(),
+            admin: "浙江省 · 杭州市".into(),
+        };
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.weather_regions.len(), 1);
+        assert_eq!(c.weather_regions[0].id, "r1");
+        assert_eq!(c.weather_regions[0].city, "西湖区");
+        assert_eq!(c.widgets[0].weather_region, "r1", "老组件的空绑定应补成第一个地区");
+    }
+
+    #[test]
+    fn normalize_falls_back_when_widget_region_deleted() {
+        let mut c = sample();
+        c.weather_regions.push(WeatherCfg {
+            id: "r2".into(),
+            lat: 22.5,
+            lon: 114.0,
+            city: "南山区".into(),
+            admin: "广东省 · 深圳市".into(),
+        });
+        c.widgets[0].weather_region = "gone".into();
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.weather_regions.len(), 2);
+        assert_eq!(c.widgets[0].weather_region, "r1");
+        assert_eq!(c.weather.city, "上海", "weather 始终镜像第一个地区");
+    }
+
+    #[test]
+    fn normalize_drops_bad_weather_regions_and_reassigns_ids() {
+        let mut c = sample();
+        c.weather_regions.push(WeatherCfg {
+            id: "r2".into(),
+            lat: 999.0,
+            lon: 0.0,
+            city: "越界".into(),
+            admin: String::new(),
+        });
+        c.weather_regions.push(WeatherCfg {
+            id: "r1".into(),
+            lat: 20.0,
+            lon: 110.0,
+            city: "海口".into(),
+            admin: String::new(),
+        });
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.weather_regions.len(), 2, "越界地区应被丢掉");
+        assert!(c.weather_regions.iter().all(|r| r.lat.abs() <= 90.0));
+        assert_eq!(c.weather_regions[1].id, "r2", "重复 id 应换成没被占用的号");
+        assert_eq!(c.weather_regions[1].city, "海口");
     }
 
     #[test]

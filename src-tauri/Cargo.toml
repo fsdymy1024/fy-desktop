@@ -34,10 +34,22 @@ windows = { version = "0.62", features = [
   "Win32_System_Com",
   "Win32_NetworkManagement_WiFi",
   "Win32_System_Performance",
+  # 真实 FPS：实时 ETW 会话 + 按 schema 解析 Present 事件
+  "Win32_System_Diagnostics_Etw",
+  "Win32_System_Time",
   "Win32_System_Threading",
   "Win32_System_LibraryLoader",
   "Win32_System_SystemInformation",
   "Win32_UI_Input_KeyboardAndMouse",
+  # 提权检测与命名管道
+  "Win32_Security",
+  "Win32_System_Pipes",
+  "Win32_System_IO",
+  "Win32_Storage_FileSystem",
+  # 硬盘 SMART 温度（IOCTL_STORAGE_QUERY_PROPERTY）
+  "Win32_System_Ioctl",
+  # SHELLEXECUTEINFOW 的结构体定义挂在 Registry feature 下
+  "Win32_System_Registry",
 ] }
 
 [profile.release]

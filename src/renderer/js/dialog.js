@@ -116,10 +116,19 @@ function shell(title, desc, body, okText, danger, inlineActions = false) {
   return box;
 }
 
-function openWeather() {
-  const cur = D.cfg?.weather || {};
+function weatherRegions() {
+  const list = Array.isArray(D.cfg?.weather_regions) ? D.cfg.weather_regions : [];
+  return list.length ? list : D.cfg?.weather ? [{ id: '', ...D.cfg.weather }] : [];
+}
+
+/**
+ * 搜索并保存一个地区。
+ * 传 `region` 是改已有地区；否则新增，`widgetId` 有值时把新地区绑到那张天气卡。
+ */
+function openWeatherSearch({ region = null, widgetId = '' } = {}) {
+  const cur = region || {};
   const box = shell(
-    '设置天气地区',
+    region ? '修改天气地区' : '添加天气地区',
     '支持省 / 市 / 区县，如「西湖区」。回车搜索，选中即生效。',
     `<div class="dlg-row">
        <input class="dlg-input" id="place-q" placeholder="输入地名" value="${esc(cur.city || '')}" data-no-enter="1" />
@@ -156,10 +165,29 @@ function openWeather() {
     list.querySelectorAll('.place-item').forEach((btn) => {
       btn.onclick = async () => {
         const p = rows[Number(btn.dataset.i)];
-        close();
         try {
-          await invoke('set_weather_place', { label: p.label, name: p.name, lat: p.lat, lon: p.lon });
+          if (region?.id) {
+            await invoke('update_weather_region', {
+              id: region.id,
+              label: p.label,
+              name: p.name,
+              lat: p.lat,
+              lon: p.lon
+            });
+          } else {
+            const newId = await invoke('add_weather_region', {
+              label: p.label,
+              name: p.name,
+              lat: p.lat,
+              lon: p.lon
+            });
+            if (widgetId && newId) {
+              await invoke('set_widget_weather_region', { id: widgetId, region: newId });
+            }
+          }
+          close();
         } catch (err) {
+          // 失败时别关窗，否则提示跟着窗口一起没了
           toast(`设置失败：${err?.message || err}`);
         }
       };
@@ -173,6 +201,43 @@ function openWeather() {
     }
   });
   return input;
+}
+
+/** 桌面双击天气卡：给这张卡挑地区，也能现场新建。 */
+function openWeatherPicker(d) {
+  const regions = weatherRegions();
+  const widget = (D.cfg?.widgets || []).find((w) => w.id === d.id);
+  const curId = widget?.weather_region || regions[0]?.id || '';
+  const box = shell(
+    '选择天气地区',
+    '这张天气卡单独用一个地区；加新地区后会自动绑过来。',
+    `<div class="dlg-list">${regions
+      .map(
+        (r) => `<button class="place-item" data-region="${esc(r.id)}">
+          <b>${esc(r.city || r.admin || '未设置')}${r.id === curId ? ' · 当前' : ''}</b><span>${esc(r.admin || '')}</span>
+        </button>`
+      )
+      .join('')}
+      <button class="place-item" data-new><b>＋ 添加地区</b><span>搜索城市或区县</span></button>
+    </div>`,
+    ''
+  );
+  box.querySelectorAll('[data-region]').forEach((btn) => {
+    btn.onclick = async () => {
+      try {
+        await invoke('set_widget_weather_region', { id: d.id, region: btn.dataset.region });
+        close();
+      } catch (err) {
+        toast(`切换失败：${err?.message || err}`);
+      }
+    };
+  });
+  box.querySelector('[data-new]').onclick = async () => {
+    const focus = openWeatherSearch({ widgetId: d.id });
+    await place();
+    setTimeout(() => focus?.focus(), 0);
+  };
+  return null;
 }
 
 function openGroup(d) {
@@ -267,7 +332,8 @@ async function open(intent) {
     console.warn('[dlg] 读取配置失败，沿用启动值', e);
   }
   let focus;
-  if (d.type === 'weather') focus = openWeather();
+  if (d.type === 'weather') focus = openWeatherSearch({ region: weatherRegions()[0] || null });
+  else if (d.type === 'weatherPick') focus = openWeatherPicker(d);
   else if (d.type === 'groupCreate') focus = openGroup(d);
   else if (d.type === 'groupRename') focus = openGroup(d);
   else return;

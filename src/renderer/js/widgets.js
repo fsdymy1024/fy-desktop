@@ -52,6 +52,51 @@ export const SIZE_DIMS = {
 export const SIZE_LABEL = { s: '小', m: '中', l: '大' };
 export const dimsOf = (size) => SIZE_DIMS[size] || SIZE_DIMS.m;
 
+/** perf 卡片：每个指标一列，列宽 = PERF_CELL，卡片宽 = 所有列宽之和；
+ *  高度不跟列宽挂钩，按「两行文字 + 一点上下留白」算，贴着内容走。
+ *  和 config.rs 的 perf_dims() 是同一套数。 */
+export const PERF_CELL = 54;
+/** 卡片高度：6px 上留白 + 指标名(≈10px) + 2px 间隙 + 数值(15px) + 6px 下留白 ≈ 39，取 42 吸附网格 */
+export const PERF_ROW_H = 42;
+export function perfDims(count) {
+  const n = Math.max(1, Math.min(12, count || 1));
+  return [n * PERF_CELL, PERF_ROW_H];
+}
+
+/* ---------------- 游戏性能：共享指标定义 ---------------- */
+
+/** 控制中心与桌面组件共用同一张表，避免名字 / 单位两边漂移。
+ *  need: true = 要管理员权限；'game' = 只在游戏模式出现。 */
+export const PERF_METRICS = [
+  { key: 'cpu',      name: 'CPU',       unit: '%',    desc: '使用率',          need: false },
+  { key: 'cpuTemp',  name: 'CPU 温度',  unit: '°C',   desc: 'WMI / 驱动',      need: true  },
+  { key: 'mem',      name: '内存',      unit: '%',    desc: '使用率',          need: false },
+  { key: 'memTemp',  name: '内存温度',  unit: '°C',   desc: '普通内存无传感器', need: true  },
+  { key: 'disk',     name: '硬盘',      unit: '%',    desc: '容量占用',        need: false },
+  { key: 'diskTemp', name: '硬盘温度',  unit: '°C',   desc: 'SMART',           need: true  },
+  { key: 'gpu',      name: '显卡',      unit: '%',    desc: 'GPU 使用率',      need: true  },
+  { key: 'gpuTemp',  name: '显卡温度',  unit: '°C',   desc: 'NVML / ADL',      need: true  },
+  { key: 'up',       name: '上行',      unit: 'MB/s', desc: '发送速率',        need: false },
+  { key: 'down',     name: '下行',      unit: 'MB/s', desc: '接收速率',        need: false },
+  { key: 'fps',      name: 'FPS',       unit: '',     desc: 'ETW · 仅游戏模式', need: 'game' }
+];
+
+/** 从后端 metrics 载荷取一个指标的展示值。后端还没有的（温度 / GPU / FPS）为 N/A。 */
+export function perfMetricValue(key, s, admin = false) {
+  const def = PERF_METRICS.find((m) => m.key === key);
+  // 权限指标（温度 / GPU）：没开权限就是 N/A，不拿载荷里的值兜底
+  if (def?.need === true && !admin) return { na: true, text: 'N/A', unit: '', num: 0 };
+  const v = s?.[key];
+  if (!Number.isFinite(v)) return { na: true, text: 'N/A', unit: '', num: 0 };
+  if (key === 'down' || key === 'up') {
+    const d = speed(v);
+    return { na: false, text: d.v, unit: d.u, num: v };
+  }
+  if (key === 'fps') return { na: false, text: String(Math.round(v)), unit: '', num: v };
+  if (key.endsWith('Temp')) return { na: false, text: String(Math.round(v)), unit: '°C', num: v };
+  return { na: false, text: String(Math.round(v)), unit: '%', num: v };
+}
+
 /**
  * 时钟是否显示秒。托盘菜单可切换，切换后下一次 tick 就生效——
  * 不重建组件，避免卡片闪一下。
@@ -167,6 +212,10 @@ export const REGISTRY = {
                 `<span>${esc(h.label)}</span>${wxIcon(h.icon, 13)}<b>${h.temp}°</b></div>`
             )
             .join('');
+        },
+        weatherLoading() {
+          empty('获取中');
+          hilo.textContent = '正在获取这个地区的天气…';
         },
         weatherError() {
           empty('天气不可用');
@@ -622,7 +671,56 @@ export const REGISTRY = {
       });
       return { destroy: () => clearTimeout(timer) };
     }
+  },
+
+  /* ---------------- 游戏性能 ---------------- */
+  perf: {
+    kind: 'perf',
+    name: '游戏性能',
+    desc: '横排显示所选指标；在游戏性能页点选可增删',
+    sizes: ['m'],
+    def: 'm',
+    preview: () => `<b>横排</b><span>CPU · 内存 · FPS…</span>`,
+    mount(body, ctx) {
+      // 指标列表存在组件自己的配置里（w.metrics），控制中心改完直接推给这个实例
+      let keys = (ctx?.metrics?.() || []).slice();
+      let last = null;
+      let admin = !!ctx?.perfAdmin?.();
+      body.innerHTML = `<div class="pf-row"></div>`;
+      const row = body.querySelector('.pf-row');
+
+      const paint = () => {
+        row.innerHTML = keys.length
+          ? keys
+              .map((key) => {
+                const m = PERF_METRICS.find((x) => x.key === key);
+                const v = perfMetricValue(key, last, admin);
+                return `<div class="pf-item${v.na ? ' na' : ''}${key === 'fps' ? ' fps' : ''}" data-key="${key}">
+                  <span class="pf-n">${m?.name || key}</span>
+                  <span class="pf-v">${v.text}${v.unit && !v.na ? `<small>${v.unit}</small>` : ''}</span>
+                </div>`;
+              })
+              .join('')
+          : `<div class="pf-empty">在「游戏性能」页点选指标</div>`;
+      };
+      paint();
+
+      return {
+        metrics(s) {
+          last = s || null;
+          paint();
+        },
+        setMetrics(list) {
+          keys = Array.isArray(list) ? list.slice() : [];
+          paint();
+        },
+        setAdmin(on) {
+          admin = !!on;
+          paint();
+        }
+      };
+    }
   }
 };
 
-export const ORDER = ['weather', 'clock', 'calendar', 'system', 'network', 'launcher', 'notes', 'digital'];
+export const ORDER = ['weather', 'clock', 'calendar', 'system', 'network', 'perf', 'launcher', 'notes', 'digital'];

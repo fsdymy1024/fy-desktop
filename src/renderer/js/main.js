@@ -6,7 +6,7 @@
  */
 
 import { invoke, invokeRetry, listen, emitTo } from './bridge.js';
-import { REGISTRY, setShowSeconds, SIZE_LABEL, dimsOf, GAP, MW, launcherSvg } from './widgets.js';
+import { REGISTRY, setShowSeconds, SIZE_LABEL, dimsOf, perfDims, GAP, MW, launcherSvg } from './widgets.js';
 import { renderOrganizer, groupAtPoint, resetLoose, clearIconCache } from './organizer.js';
 import { clamp } from './util.js';
 
@@ -21,6 +21,8 @@ const S = {
   edit: false,
   force: false,
   mounted: new Map(),
+  /// 地区 id → 最近一次天气数据。多张天气卡可以各自显示不同地区
+  wx: new Map(),
   version: '',
   shotMode: false,
   /// 分组配色由后端下发（boot.palette），前端不再自己写一份
@@ -190,7 +192,12 @@ function setGlobalMaterial(mat) {
 /** 允许的尺寸档位。日历/备忘录塞不下正方形，只给中/大 */
 const sizesOf = (kind) => REGISTRY[kind]?.sizes || ['m'];
 
-/** 老配置只有 w/h、没有 size：统一归到「中」，再把 w/h 按档位重算。
+/** 实际尺寸：perf 跟指标数走，其余组件跟档位走。后端 normalize 用的是同一套算法。 */
+function dimsForWidget(w, size = w.size || 'm') {
+  return w.kind === 'perf' ? perfDims((w.metrics || []).length) : dimsOf(size);
+}
+
+/** 老配置只有 w/h、没有 size：统一归到「中」，再把 w/h 按档位重算（perf 按指标数）。
  *  v0.6 起尺寸只认三档预设，手拉出来的 216×128 这种尺寸不再合法。 */
 function normalizeSizes() {
   for (const w of S.cfg.widgets) {
@@ -206,7 +213,8 @@ function normalizeSizes() {
         list[0]
       );
     }
-    const [nw, nh] = dimsOf(size);
+    // perf 是动态尺寸：跟指标数走，不能被中号固定宽覆盖。
+    const [nw, nh] = dimsForWidget(w, size);
     if (w.size !== size || w.w !== nw || w.h !== nh) {
       w.size = size;
       w.w = nw;
@@ -298,6 +306,9 @@ function buildCard(w) {
         invoke('set_note', { id: w.id, text }).catch(() => save());
       },
       // 系统入口：清单来自后端白名单，常用项来自配置；启动失败在这里统一 toast
+      // 游戏性能组件：横排指标列表存在卡片自己的配置上，控件改完由 set-perf-metrics 推来
+      metrics: () => (w.kind === 'perf' ? (w.metrics || []).slice() : []),
+      perfAdmin: () => !!S.cfg.perf_admin,
       entries: () => S.launcherEntries,
       favorites: () => S.cfg.launcher_favorites || [],
       openEntry: (id) =>
@@ -342,7 +353,10 @@ function renderWidgets() {
     }
     place(m.el, w);
     if (S.metrics) m.inst?.metrics?.(S.metrics);
-    if (S.weather) m.inst?.weather?.(S.weather);
+    if (w.kind === 'weather') {
+      const wx = weatherFor(w);
+      if (wx) m.inst?.weather?.(wx);
+    }
   }
   paintShotVars();
   scheduleHit();
@@ -380,7 +394,7 @@ function bindCard(el, w) {
   if (w.kind === 'weather') {
     el.addEventListener('dblclick', (e) => {
       if (e.target.closest('.card-drag')) return;
-      openHub('settings', { type: 'weather', compact: true });
+      openHub('weather', { type: 'weatherPick', id: w.id, compact: true });
     });
   }
 
@@ -413,10 +427,10 @@ function openCardMenu(el, w, x, y) {
   closeLauncherPop();
   const def = REGISTRY[w.kind] || { name: w.kind };
   const cur = w.size || 'm';
-  const items = [{ head: true, label: `${def.name} · ${SIZE_LABEL[cur]} ${dimsOf(cur).join('×')}` }];
+  const items = [{ head: true, label: `${def.name} · ${SIZE_LABEL[cur]} ${dimsForWidget(w).join('×')}` }];
 
   for (const k of sizesOf(w.kind)) {
-    const [sw, sh] = dimsOf(k);
+    const [sw, sh] = dimsForWidget(w, k);
     items.push({
       label: `${SIZE_LABEL[k]}　${sw}×${sh}`,
       disabled: k === cur,
@@ -640,14 +654,27 @@ function startDrag(e, el, w) {
   watchdog = setTimeout(finish, 30000);
 }
 
-function addWidget(kind, size, material) {
+/**
+ * opts.anchor = 'top-center' 时固定放到屏幕顶边中间（游戏性能页的「添加到桌面」）；
+ * opts.metrics 是 perf 组件横排要显示的指标 key 列表，随卡片一起落盘。
+ * 其余入口（组件库 / 托盘）不传 opts，仍走 freeSpot 找空位。
+ */
+function addWidget(kind, size, material, opts = {}) {
   const def = REGISTRY[kind];
   if (!def) return;
   // 组件库按档位分组列出，点的是「哪个组件的哪一档」，别一律按默认档加
   const want = sizesOf(kind).includes(size) ? size : def.def || 'm';
-  const [w, h] = dimsOf(want);
-  const spot = freeSpot(w, h);
-  S.cfg.widgets.push({
+  // perf 的宽度跟指标数走，其余组件仍按档位固定尺寸
+  const [w, h] = kind === 'perf' ? perfDims((opts.metrics || []).length) : dimsOf(want);
+  let spot;
+  if (opts.anchor === 'top-center') {
+    const pad = 4 * GRID;
+    const x = Math.round(((S.design.w - w) / 2) / GRID) * GRID;
+    spot = { x: Math.max(pad, Math.min(x, S.design.w - w - pad)), y: pad };
+  } else {
+    spot = freeSpot(w, h);
+  }
+  const widget = {
     id: `${kind}-${Date.now().toString(36)}`,
     kind,
     x: spot.x,
@@ -659,7 +686,9 @@ function addWidget(kind, size, material) {
     // 下次再改全局会被统一清空。真正算「单卡覆盖」的只有右键换材质。
     // 空串＝跟随全局，老配置 / 托盘添加都走这条。
     material: material || ''
-  });
+  };
+  if (Array.isArray(opts.metrics)) widget.metrics = opts.metrics.slice();
+  S.cfg.widgets.push(widget);
   renderWidgets();
   save();
   toast(`已添加「${def.name}」${SIZE_LABEL[want]}号`);
@@ -1265,6 +1294,7 @@ function adoptConfig(cfg) {
   if (!cfg || typeof cfg !== 'object') return;
   if (typeof cfg.rev === 'number') S.cfg.rev = cfg.rev;
   if (cfg.organizer?.groups) S.cfg.organizer.groups = cfg.organizer.groups;
+  if (Array.isArray(cfg.weather_regions)) S.cfg.weather_regions = cfg.weather_regions;
   if (cfg.weather) S.cfg.weather = cfg.weather;
 }
 
@@ -1295,8 +1325,30 @@ function handleHubAction(a) {
   if (!a || typeof a.type !== 'string') return;
   switch (a.type) {
     case 'add-widget':
-      addWidget(a.kind, a.size || 'm', a.material || '');
+      addWidget(a.kind, a.size || 'm', a.material || '', {
+        anchor: a.anchor,
+        metrics: a.metrics
+      });
       break;
+    case 'set-perf-metrics': {
+      const w = S.cfg.widgets.find((x) => x.id === a.id && x.kind === 'perf');
+      if (!w) break;
+      w.metrics = Array.isArray(a.metrics) ? a.metrics.slice() : [];
+      // 指标数变了，卡片宽度也要跟着变；顶边中间的锚点重新居中
+      const [cw, ch] = perfDims(w.metrics.length);
+      w.w = cw;
+      w.h = ch;
+      if (w.y === 4 * GRID) {
+        w.x = Math.max(4 * GRID, Math.round(((S.design.w - cw) / 2) / GRID) * GRID);
+      }
+      const m = S.mounted.get(w.id);
+      if (m) {
+        place(m.el, w);
+        m.inst?.setMetrics?.(w.metrics);
+      }
+      save();
+      break;
+    }
     case 'remove-widget':
       if (S.cfg.widgets.length > 1) removeWidget(a.id);
       break;
@@ -1346,6 +1398,8 @@ function onConfigChanged(cfg) {
   const secChanged = (prev.show_seconds !== false) !== (cfg.show_seconds !== false);
   const cornersChanged = (prev.corners || 'continuous') !== (cfg.corners || 'continuous');
   const favBefore = JSON.stringify(prev.launcher_favorites || []);
+  const adminBefore = !!prev.perf_admin;
+  const adminChanged = adminBefore !== !!cfg.perf_admin;
 
   adoptConfig(cfg);
   if (Array.isArray(cfg.launcher_favorites)) S.cfg.launcher_favorites = cfg.launcher_favorites;
@@ -1357,7 +1411,33 @@ function onConfigChanged(cfg) {
   S.cfg.scale = Number(cfg.scale) || 0;
   S.cfg.material = cfg.material || 'glass';
   S.cfg.corners = cfg.corners || 'continuous';
+  S.cfg.perf_admin = !!cfg.perf_admin;
 
+  // 天气卡换了绑定地区：后端只改了 widgets[].weather_region，桌面这边跟着换数据源
+  if (Array.isArray(cfg.widgets)) {
+    for (const nw of cfg.widgets) {
+      const w = S.cfg.widgets.find((x) => x.id === nw.id);
+      if (!w || w.kind !== 'weather') continue;
+      if ((w.weather_region || '') === (nw.weather_region || '')) continue;
+      w.weather_region = nw.weather_region || '';
+      const wx = weatherFor(w);
+      const m = S.mounted.get(w.id);
+      if (wx) {
+        m?.inst?.weather?.(wx);
+      } else {
+        // 刚绑到一个还没缓存过的地区：先显示「获取中」，并只补拉这一个地区
+        m?.inst?.weatherLoading?.();
+        invoke('weather_refresh', { region: w.weather_region }).catch(() => {});
+      }
+    }
+  }
+
+  if (adminChanged) {
+    for (const [id, m] of S.mounted) {
+      const w = S.cfg.widgets.find((x) => x.id === id);
+      if (w?.kind === 'perf') m.inst?.setAdmin?.(S.cfg.perf_admin);
+    }
+  }
   if (labelsChanged) applyMaterial();
   if (cornersChanged) applyCorners();
   if (secChanged) setShowSeconds(S.cfg.show_seconds);
@@ -1420,7 +1500,7 @@ function openAboutPanel() {
 
 /** 兼容旧调用点与调试探针：天气地区现在在控制中心里改。 */
 function pickPlace() {
-  openHub('settings', { type: 'weather', compact: true });
+  openHub('weather', { type: 'weather', compact: true });
 }
 
 /** 兼容调试探针（FY_UI=group）：分组命名统一走控制中心。 */
@@ -1729,8 +1809,13 @@ function bindGlobalEvents() {
   });
 
   listen('weather', (e) => applyWeather(e.payload));
-  listen('weather:error', () => {
-    for (const m of S.mounted.values()) m.inst?.weatherError?.();
+  listen('weather:error', (e) => {
+    const region = e.payload?.region || '';
+    for (const [id, m] of S.mounted) {
+      const wc = (S.cfg?.widgets || []).find((x) => x.id === id);
+      if (wc?.kind !== 'weather') continue;
+      if (!region || weatherRegionOf(wc) === region) m.inst?.weatherError?.();
+    }
   });
 
   listen('desktop:changed', () => refreshDesktop());
@@ -1906,10 +1991,28 @@ function bindGlobalEvents() {
   loadWeatherOnce();
 }
 
+/** 天气地区列表来自后端配置，第一个是默认地区。 */
+function weatherRegions() {
+  return Array.isArray(S.cfg?.weather_regions) ? S.cfg.weather_regions : [];
+}
+
+/** 组件实际用哪个地区：绑定失效（地区被删）时回落到第一个。 */
+function weatherRegionOf(w) {
+  const all = weatherRegions();
+  const id = w?.weather_region || '';
+  return all.some((r) => r.id === id) ? id : all[0]?.id || '';
+}
+
+function weatherFor(w) {
+  const all = weatherRegions();
+  const id = weatherRegionOf(w);
+  return S.wx.get(id) || (all.length ? null : S.wx.get('') || null);
+}
+
 async function loadWeatherOnce() {
   try {
-    const w = await invoke('weather_now');
-    if (w) applyWeather(w);
+    const all = await invoke('weather_now');
+    if (Array.isArray(all) && all.length) all.forEach(applyWeather);
     else invoke('weather_refresh');
   } catch {
     /* 天气失败不影响主流程 */
@@ -1917,9 +2020,17 @@ async function loadWeatherOnce() {
 }
 
 function applyWeather(w) {
+  if (!w || typeof w !== 'object') return;
+  const regions = weatherRegions();
+  const region = w.region || regions[0]?.id || '';
   S.counters.weather = (S.counters.weather || 0) + 1;
-  S.weather = w;
-  for (const m of S.mounted.values()) m.inst?.weather?.(w);
+  S.wx.set(region, w);
+  // 只把数据发给绑在这个地区上的天气卡，其它卡保持自己的地区
+  for (const [id, m] of S.mounted) {
+    const wc = (S.cfg?.widgets || []).find((x) => x.id === id);
+    if (wc?.kind !== 'weather') continue;
+    if (!regions.length || weatherRegionOf(wc) === region) m.inst?.weather?.(w);
+  }
 }
 
 boot().catch((e) => {

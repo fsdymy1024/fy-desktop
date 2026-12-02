@@ -1,6 +1,6 @@
 //! 暴露给前端的命令。命名统一 `域:动作`。
 
-use crate::config::Config;
+use crate::config::{Config, WeatherCfg};
 use crate::consts::{CORNERS, MATERIALS};
 use crate::desktop::{self, glass, icons, DesktopView};
 use crate::state::{AppState, DlgPending, HubPending};
@@ -383,6 +383,7 @@ pub fn save_config(app: AppHandle, state: State<'_, AppState>, mut config: Confi
         if config.rev != cur.rev {
             config.organizer.groups = cur.organizer.groups.clone();
             config.weather = cur.weather.clone();
+            config.weather_regions = cur.weather_regions.clone();
             // 控制中心刚改过常用项时，桌面窗口的旧副本不该把它盖回去
             config.launcher_favorites = cur.launcher_favorites.clone();
             true
@@ -885,9 +886,8 @@ pub fn get_autostart(state: State<'_, AppState>) -> bool {
 }
 
 #[tauri::command]
-pub fn weather_now(state: State<'_, AppState>) -> Option<Weather> {
-    let _ = state;
-    weather::latest()
+pub fn weather_now() -> Vec<Weather> {
+    weather::latest_all()
 }
 
 /// 地名搜索：中文区县级也能命中（走 photon / OSM）
@@ -896,46 +896,176 @@ pub async fn geo_search(q: String) -> Result<Vec<crate::geo::Place>, String> {
     crate::geo::search(&q).await
 }
 
-/// 换天气地区。写完立刻重拉一次，不用等 15 分钟的轮询周期。
+fn check_place(lat: f64, lon: f64, name: &str) -> Result<(), String> {
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return Err("经纬度超出范围".into());
+    }
+    if name.trim().is_empty() {
+        return Err("地区名不能为空".into());
+    }
+    Ok(())
+}
+
+fn next_region_id(cfg: &Config) -> String {
+    let mut n = 1usize;
+    loop {
+        let id = format!("r{n}");
+        if !cfg.weather_regions.iter().any(|r| r.id == id) {
+            return id;
+        }
+        n += 1;
+    }
+}
+
+/// `weather` 字段是第一个地区的镜像，旧代码读它不会读错。
+fn mirror_weather(c: &mut Config) {
+    if let Some(first) = c.weather_regions.first() {
+        c.weather = first.clone();
+    }
+}
+
+/// 拉取指定地区并广播。改完地区不必等 15 分钟的轮询周期。
+fn refresh_regions(app: AppHandle, places: Vec<WeatherCfg>) {
+    tauri::async_runtime::spawn(async move {
+        for p in places {
+            match weather::fetch(&p).await {
+                Some(w) => {
+                    weather::store(&w);
+                    let _ = app.emit("weather", &w);
+                }
+                None => {
+                    let _ = app.emit("weather:error", serde_json::json!({ "region": p.id }));
+                }
+            }
+        }
+    });
+}
+
+/// 新增一个天气地区，返回它的 id，方便前端马上把某张天气卡绑过去。
 #[tauri::command]
-pub fn set_weather_place(
+pub fn add_weather_region(
     app: AppHandle,
     state: State<'_, AppState>,
     label: String,
     name: String,
     lat: f64,
     lon: f64,
-) -> Result<(), String> {
-    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
-        return Err("经纬度超出范围".into());
-    }
-    state.with_config(|c| {
-        c.weather.lat = lat;
-        c.weather.lon = lon;
-        c.weather.city = name.clone();
-        c.weather.admin = label.clone();
+) -> Result<String, String> {
+    check_place(lat, lon, &name)?;
+    let id = state.with_config(|c| {
+        let id = next_region_id(c);
+        c.weather_regions.push(WeatherCfg {
+            id: id.clone(),
+            lat,
+            lon,
+            city: name.trim().to_string(),
+            admin: label.trim().to_string(),
+        });
+        mirror_weather(c);
+        id
     });
     broadcast_config(&app);
-    let cfg = state.config();
-    tauri::async_runtime::spawn(async move {
-        if let Some(w) = weather::fetch(&cfg).await {
-            weather::store(&w);
-            let _ = app.emit("weather", &w);
-        } else {
-            let _ = app.emit("weather:error", ());
+    let place = state
+        .config()
+        .weather_regions
+        .into_iter()
+        .find(|r| r.id == id);
+    if let Some(p) = place {
+        refresh_regions(app, vec![p]);
+    }
+    Ok(id)
+}
+
+#[tauri::command]
+pub fn update_weather_region(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    label: String,
+    name: String,
+    lat: f64,
+    lon: f64,
+) -> Result<(), String> {
+    check_place(lat, lon, &name)?;
+    let mut found: Option<WeatherCfg> = None;
+    state.with_config(|c| {
+        if let Some(r) = c.weather_regions.iter_mut().find(|r| r.id == id) {
+            r.lat = lat;
+            r.lon = lon;
+            r.city = name.trim().to_string();
+            r.admin = label.trim().to_string();
+            found = Some(r.clone());
+            mirror_weather(c);
         }
     });
+    let place = found.ok_or_else(|| "地区不存在".to_string())?;
+    broadcast_config(&app);
+    refresh_regions(app, vec![place]);
     Ok(())
 }
 
 #[tauri::command]
-pub fn weather_refresh(app: AppHandle, state: State<'_, AppState>) {
+pub fn remove_weather_region(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
     let cfg = state.config();
-    tauri::async_runtime::spawn(async move {
-        if let Some(w) = weather::fetch(&cfg).await {
-            let _ = app.emit("weather", &w);
+    if cfg.weather_regions.len() <= 1 {
+        return Err("至少保留一个地区".into());
+    }
+    if !cfg.weather_regions.iter().any(|r| r.id == id) {
+        return Err("地区不存在".into());
+    }
+    state.with_config(|c| {
+        c.weather_regions.retain(|r| r.id != id);
+        let first = c.weather_regions[0].id.clone();
+        // 绑在这个地区上的天气卡直接跟第一个地区走，不用前端再逐个改
+        for w in c.widgets.iter_mut() {
+            if w.kind == "weather" && w.weather_region == id {
+                w.weather_region = first.clone();
+            }
+        }
+        mirror_weather(c);
+    });
+    weather::forget(&id);
+    broadcast_config(&app);
+    Ok(())
+}
+
+/// 把某张天气卡绑到一个地区。卡片配置归桌面层所有，这里只改这一个字段。
+#[tauri::command]
+pub fn set_widget_weather_region(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    region: String,
+) -> Result<(), String> {
+    let cfg = state.config();
+    if region.is_empty() || !cfg.weather_regions.iter().any(|r| r.id == region) {
+        return Err("地区不存在".into());
+    }
+    if !cfg.widgets.iter().any(|w| w.id == id && w.kind == "weather") {
+        return Err("天气组件不存在".into());
+    }
+    state.with_config(|c| {
+        if let Some(w) = c.widgets.iter_mut().find(|w| w.id == id) {
+            w.weather_region = region.clone();
         }
     });
+    broadcast_config(&app);
+    Ok(())
+}
+
+/// 只刷新指定地区（刚把某张卡绑过去、还没缓存时用）；不传就全刷。
+#[tauri::command]
+pub fn weather_refresh(app: AppHandle, state: State<'_, AppState>, region: Option<String>) {
+    let places = state.config().weather_regions;
+    let places = match region {
+        Some(id) if !id.is_empty() => places.into_iter().filter(|r| r.id == id).collect(),
+        _ => places,
+    };
+    refresh_regions(app, places);
 }
 
 #[tauri::command]
@@ -957,6 +1087,42 @@ pub fn set_corners(app: AppHandle, state: State<'_, AppState>, corners: String) 
     }
     state.with_config(|c| c.corners = corners);
     broadcast_config(&app);
+}
+
+/// 游戏性能页的「硬件传感器权限」开关。
+///
+/// 只有提权助手真的连上、并确认自己拿到了管理员令牌，配置才会写成 true。
+/// UAC 取消或助手超时一律保持未授权，桌面 perf 组件继续显示 N/A。
+#[tauri::command]
+pub async fn set_perf_admin(app: AppHandle, on: bool) -> Result<(), String> {
+    eprintln!("[sensors] set_perf_admin 收到请求 on={on}");
+
+    // start() 里会等 UAC 和助手报到，最长 30s。同步命令会占住主线程，
+    // WebView 来不及把「正在请求」画出来，用户看到的就是点了没反应。
+    let result = if on {
+        let app2 = app.clone();
+        match tauri::async_runtime::spawn_blocking(move || crate::sensors::start(&app2)).await {
+            Ok(r) => r,
+            Err(e) => Err(format!("权限任务启动失败：{e}")),
+        }
+    } else {
+        crate::sensors::stop();
+        Ok(())
+    };
+
+    // start() 返回 Ok 已经代表助手报到成功；reader_loop 会先置位再通知，
+    // 这里不能再读 connected() 复核，否则会读到尚未置位的旧值。
+    let authorized = on && result.is_ok();
+    if let Some(state) = app.try_state::<AppState>() {
+        if state.config().perf_admin != authorized {
+            state.with_config(|c| c.perf_admin = authorized);
+            broadcast_config(&app);
+        }
+    }
+    if let Err(e) = &result {
+        eprintln!("[sensors] set_perf_admin 失败：{e}");
+    }
+    result
 }
 
 #[tauri::command]

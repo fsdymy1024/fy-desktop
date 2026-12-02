@@ -9,10 +9,12 @@ pub mod commands;
 pub mod config;
 pub mod consts;
 pub mod desktop;
+pub mod fps;
 pub mod geo;
 pub mod http;
 pub mod launcher;
 pub mod monitor;
+pub mod sensors;
 pub mod state;
 pub mod tray;
 pub mod update;
@@ -60,6 +62,7 @@ pub fn flush_tray_pending(app: &tauri::AppHandle) {
 /// 通知所有后台线程退出，并放掉单实例互斥体。幂等。
 pub fn begin_shutdown() {
     SHUTDOWN.store(true, Ordering::SeqCst);
+    sensors::stop();
     window::release_single_instance();
 }
 
@@ -70,6 +73,13 @@ pub fn widget_size(kind: &str) -> (f64, f64) {
 }
 
 pub fn run() {
+    // 提权助手是同一个 exe 的另一种运行模式：不能抢单实例互斥体、不能开窗口。
+    // 必须在下面任何主程序初始化之前分流。
+    if let Some(pipe) = sensors::helper_pipe_from_args() {
+        sensors::run_helper(&pipe);
+        return;
+    }
+
     let _ = BORN.set(std::time::Instant::now());
 
     // 截图/自检模式要能多开，否则调试时旧实例占着互斥体就永远跑不起来
@@ -133,7 +143,10 @@ pub fn run() {
             commands::get_autostart,
             commands::weather_now,
             commands::geo_search,
-            commands::set_weather_place,
+            commands::add_weather_region,
+            commands::update_weather_region,
+            commands::remove_weather_region,
+            commands::set_widget_weather_region,
             commands::weather_refresh,
             commands::set_material,
             commands::set_corners,
@@ -141,10 +154,19 @@ pub fn run() {
             commands::download_update,
             commands::install_update,
             commands::set_auto_update,
+            commands::set_perf_admin,
             commands::quit_app,
             commands::dev_dump,
         ])
         .setup(|app| {
+            // 授权只活到进程退出：上次留下的 perf_admin=true 不能让这次界面
+            // 误以为传感器已经接通。助手没连着，就一律回到未授权。
+            if let Some(state) = app.try_state::<AppState>() {
+                if state.config().perf_admin && !sensors::connected() {
+                    state.with_config(|c| c.perf_admin = false);
+                }
+            }
+
             let win = app
                 .get_webview_window("main")
                 .expect("主窗口必须在配置里声明");
@@ -326,7 +348,7 @@ pub fn run() {
                 if !v.is_empty() {
                     let intent = match v.as_str() {
                         "weather" => serde_json::json!({
-                            "view": "settings",
+                            "view": "weather",
                             "dialog": { "type": "weather" }
                         }),
                         "group" => serde_json::json!({
