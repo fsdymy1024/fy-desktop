@@ -13,6 +13,11 @@ import { clamp } from './util.js';
 const $ = (s, r = document) => r.querySelector(s);
 const dpr = () => window.devicePixelRatio || 1;
 
+// 兜底屏（fallback.js）靠这个标记区分「模块真的没加载起来」和「只是慢」：
+// 只要执行到了这里，后面的耗时都不算加载失败，兜底不许再动 DOM。
+// 必须放在模块体最前面——import 先执行，import 失败时这行不会跑，正好就是兜底该管的情况。
+window.__fyBootStarted = true;
+
 const S = {
   cfg: null,
   design: { w: 1920, h: 1080 },
@@ -106,6 +111,9 @@ async function boot() {
   invoke('ui_ready', { nav: navEntry ? navEntry.type : '?', boots });
 
   document.body.dataset.ready = '1';
+  // 兜底屏可能已经抢先盖了一层（模块加载慢、但它其实没坏）：画完就撤掉，
+  // 否则用户会看到正常组件上压着一块「没有启动」的提示。
+  document.getElementById('fy-fallback')?.remove();
 
   bindGlobalEvents();
 
@@ -2035,6 +2043,11 @@ function applyWeather(w) {
 
 boot().catch((e) => {
   console.error('[fy] 启动失败', e);
+  // 到这里渲染层是真的失败了，错误屏才是唯一内容。
+  // 窗口可能已经被裁成组件区（WebView2 重载页面时还留着上一轮的热区），
+  // 先恢复整窗，否则这条铺满全屏的提示会被区域裁掉、只剩几个字。
+  // 用 invoke 而不是写入页面：不依赖任何 DOM 节点，`#stage` 不在了也能执行。
+  invoke('set_hit_regions', { rects: [], paint: [], force: true }).catch(() => {});
   document.body.innerHTML = `
     <div style="position:fixed;inset:0;display:grid;place-items:center;background:rgba(20,14,10,.92);color:#ffd9c7;
                 font:12.5px/1.7 ui-monospace,Consolas,monospace;padding:40px">

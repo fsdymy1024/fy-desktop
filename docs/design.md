@@ -884,6 +884,16 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
     透出桌面。顺手的好处：屏幕最上面那约 23 CSS px 从「标题栏」变回客户区，
     点那里不会再拖动 / 激活窗口。
 
+42. **「N 秒没就绪就显示错误屏」会把慢启动永久固化成故障** → 开机自启时四套 WebView2
+    同时冷启动，`boot` 超过 5 秒是常态，但 `fallback.js` 把它当成「模块加载失败」，
+    直接 `document.body.innerHTML = …`。`#stage` 随之消失，`boot` 恢复后第一件事就是
+    `$('#stage').style` → TypeError，一次慢启动永久停在「启动失败」；它还 `force`
+    清空热区，整屏窗口把桌面点击一起吃掉，`boot` 失败后没人再上报热区，桌面就一直是死的。
+    正解是**兜底只判断「模块到底跑没跑」**：`main.js` 在模块体第一行设
+    `window.__fyBootStarted`（`import` 失败时这行不会执行，正好就是兜底该管的情况），
+    兜底见到标记就让路，超时提示只 `append` 一层、绝不替换 DOM。判定「慢 / 死」要靠
+    日志而不是计时器：`boot` 那一行 `[ui] boot 应答 +Nms` 出现 = 页面起来了只是慢。
+
 ## 10. 后续路线
 
 | 版本 | 内容 |

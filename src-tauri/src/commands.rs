@@ -29,13 +29,14 @@ pub struct Boot {
 
 #[tauri::command]
 pub fn boot(state: State<'_, AppState>) -> Boot {
+    let t0 = std::time::Instant::now();
     let cfg = state.config();
     let design = *crate::state::lock(&state.design);
     let scale = *crate::state::lock(&state.scale);
 
     let autostart = crate::autostart::is_enabled();
 
-    Boot {
+    let out = Boot {
         root: desktop::root_dir(&cfg).to_string_lossy().to_string(),
         config: cfg,
         design,
@@ -46,7 +47,14 @@ pub fn boot(state: State<'_, AppState>) -> Boot {
         launcher_entries: crate::launcher::entries(),
         shot: std::env::var("FY_SHOT").is_ok(),
         uitest: std::env::var("FY_UI").unwrap_or_default(),
-    }
+    };
+
+    // 「首屏慢」与「渲染层根本没跑」在日志里长得一样（都只有看门狗那一行）。
+    // 这行是分界线：出现了说明页面已经跑起来、IPC 也通了，只是数据给得慢；
+    // 一直不出现，问题就在 WebView2 / 模块加载那一层。
+    let ms = crate::BORN.get().map(|t| t.elapsed().as_millis()).unwrap_or(0);
+    eprintln!("[ui] boot 应答 +{ms}ms（本命令 {}ms）", t0.elapsed().as_millis());
+    out
 }
 
 /* ---------------------------- 控制中心（hub） ----------------------------

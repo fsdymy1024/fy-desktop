@@ -335,8 +335,10 @@ pub fn run() {
             update::spawn_auto_check(app.handle().clone());
             window::spawn_hit_guard(app.handle().clone());
 
-            // 前端没在 4.5s 内就绪就强制显示窗口（配合渲染层的错误屏兜底）
-            window::spawn_show_watchdog(app.handle().clone(), 4500);
+            // 前端没在 10s 内就绪就把耗时打进 stderr。这一步纯诊断：窗口在 setup 里
+            // 就已经显示了，不依赖它。原来定 4.5s，但开机自启时四套 WebView2 同时冷启动，
+            // 正常启动也会被打成「异常」，日志失去参考价值。
+            window::spawn_show_watchdog(app.handle().clone(), 10_000);
 
             if std::env::var("FY_SELFTEST").is_ok() {
                 spawn_selftest(app.handle().clone());
