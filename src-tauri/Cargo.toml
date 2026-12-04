@@ -50,6 +50,11 @@ windows = { version = "0.62", features = [
   "Win32_System_Ioctl",
   # SHELLEXECUTEINFOW 的结构体定义挂在 Registry feature 下
   "Win32_System_Registry",
+  # 系统信息页的 WMI 硬件查询（FR-32）
+  "Win32_System_Wmi",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+  "Win32_System_Rpc",
 ] }
 
 [profile.release]

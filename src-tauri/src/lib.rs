@@ -16,6 +16,7 @@ pub mod launcher;
 pub mod monitor;
 pub mod sensors;
 pub mod state;
+pub mod sysinfo;
 pub mod tray;
 pub mod update;
 pub mod weather;
@@ -157,6 +158,7 @@ pub fn run() {
             commands::set_perf_admin,
             commands::quit_app,
             commands::dev_dump,
+            commands::sys_info,
         ])
         .setup(|app| {
             // 授权只活到进程退出：上次留下的 perf_admin=true 不能让这次界面

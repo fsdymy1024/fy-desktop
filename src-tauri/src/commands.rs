@@ -1202,6 +1202,12 @@ fn pick_color(i: usize) -> String {
     c[i % c.len()].to_string()
 }
 
+/// 控制中心「系统信息」页：每次调用采一次快照，不做轮询（FR-32）。
+#[tauri::command]
+pub fn sys_info() -> crate::sysinfo::SysInfo {
+    crate::sysinfo::collect()
+}
+
 fn now_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
