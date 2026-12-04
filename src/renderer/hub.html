@@ -52,6 +52,10 @@
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.2 11.5a6 6 0 1 1 11.6 0"/><path d="M8 10.8l3-3.3"/><circle cx="8" cy="11" r=".9" fill="currentColor" stroke="none"/></svg>
           游戏性能
         </button>
+        <button class="nav" data-view="system">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="8" rx="1.4"/><path d="M5 13.5h6M8 10.5v3M4.5 5.5h7M4.5 8h4.5"/></svg>
+          系统信息
+        </button>
         <button class="nav" data-view="docs">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3M6 8h4M6 10.5h4"/></svg>
           使用文档
@@ -298,6 +302,22 @@
           </div>
         </section>
 
+        <!-- ========== 系统信息 ========== -->
+        <section class="page page-system">
+          <div class="head">
+            <div>
+              <h2>系统信息</h2>
+              <p>只读展示这台电脑的硬件与系统概况。打开时采集一次，可手动刷新。</p>
+            </div>
+            <div class="acts">
+              <button class="btn ghost" id="sys-refresh" type="button">↻ 刷新</button>
+            </div>
+          </div>
+          <div class="scroll settings" id="sys-body">
+            <div class="setcard"><div class="sc-head"><b>正在读取系统信息…</b></div></div>
+          </div>
+        </section>
+
         <!-- ========== 使用文档 ========== -->
         <section class="page page-docs">
           <div class="head">
@@ -349,6 +369,7 @@
                   <li><b>逐卡绑定</b><span>「我的组件」里点天气卡的「切换地区」，或双击桌面上的天气卡，就能给每张卡单独选地区；删掉某个地区后，用它的卡自动回到第一个地区。</span></li>
                   <li><b>游戏模式</b><span>「游戏性能」页可选桌面模式 / 游戏模式。游戏模式会把监控面板置顶，全屏游戏时也不被盖住，并尝试采集 FPS。</span></li>
                   <li><b>传感器授权</b><span>CPU 温度、硬盘温度、GPU 使用率与温度需要管理员授权，未授权时一律显示 N/A；内存条通常没有温度传感器，内存温度始终为 N/A。</span></li>
+                  <li><b>系统信息</b><span>「系统信息」页展示 CPU / 内存 / 磁盘 / 系统版本，以及主板 / BIOS / 内存条 / 显卡。打开时采集一次，点「刷新」重新采集；本页只读、不上传，读不到或 OEM 填占位值的项目显示「—」，序列号与 MAC 不在展示范围。</span></li>
                 </ul>
               </div>
             </div>

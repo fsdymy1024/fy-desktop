@@ -47,6 +47,7 @@ const VIEWS = [
   'prefs',
   'launcher',
   'perf',
+  'system',
   'docs',
   'about'
 ];
@@ -347,6 +348,7 @@ function setView(view) {
   if (view === 'gallery') renderGallery();
   if (view === 'weather') renderWeatherRegions();
   if (view === 'perf') renderPerf();
+  if (view === 'system') loadSystem();
 }
 
 function chipsHtml() {
@@ -660,6 +662,154 @@ function renderAbout() {
 
 /* ============================ 游戏性能 ============================ */
 
+/* ============================ 系统信息（FR-32） ============================ */
+
+/** 空值统一显示「—」：WMI 读不到、权限不足、字段为空都走这里，绝不报错弹窗。 */
+function sysText(v) {
+  const s = String(v ?? '').trim();
+  return s ? esc(s) : '—';
+}
+
+function sysBytes(n) {
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(i >= 2 ? 1 : 0)} ${u[i]}`;
+}
+
+function sysDuration(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '—';
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return d ? `${d} 天 ${h} 小时` : h ? `${h} 小时 ${m} 分` : `${m} 分钟`;
+}
+
+/** 一个分列字段：标签在上、值在下，整列左对齐。 */
+function sysField(label, value, cls = '') {
+  return `<div class="sfield${cls ? ` ${cls}` : ''}"><span>${esc(label)}</span><b>${value}</b></div>`;
+}
+
+/** 一行：同一主体（CPU / 内存 / 显卡…）的字段排在同一行里。 */
+function sysLine(...fields) {
+  return `<div class="sline">${fields.join('')}</div>`;
+}
+
+function renderSystem() {
+  const body = $('#sys-body');
+  if (!body) return;
+  const s = H.sys;
+  const btn = $('#sys-refresh');
+  if (btn) btn.disabled = !!H.sysBusy;
+
+  if (!s) {
+    body.innerHTML = `<div class="setcard"><div class="sc-head"><b>${
+      H.sysBusy ? '正在读取系统信息…' : '尚未读取系统信息'
+    }</b></div></div>`;
+    return;
+  }
+
+  const mods = s.memory_modules || [];
+  const modules = mods.map((m) => {
+    const parts = [sysText(m.manufacturer), sysText(m.part)].filter((x) => x !== '—');
+    const name = parts.length ? parts.join(' · ') : '—';
+    const cap = sysBytes(m.capacity);
+    const spd = m.speed ? `${m.speed} MHz` : '—';
+    return `<div class="sys-mod"><b>${name}</b><span>${cap} · ${spd}</span></div>`;
+  }).join('');
+
+  // 内存条摘要：几条、单条多大、频率
+  const memSummary = (() => {
+    if (!mods.length) return '—';
+    const total = mods.reduce((n, m) => n + (m.capacity || 0), 0);
+    const per = mods.length ? total / mods.length : 0;
+    const speeds = [...new Set(mods.map((m) => m.speed).filter(Boolean))];
+    const bits = [`${mods.length} 条`, sysBytes(per)];
+    if (speeds.length) bits.push(`${speeds.join('/')} MHz`);
+    return bits.join(' · ');
+  })();
+
+  const disks = (s.disks || []).map((d) => {
+    const pct = d.total > 0 ? Math.round((d.free / d.total) * 100) : 0;
+    return `<div class="sys-disk">
+      <div class="sys-disk-top"><b>${sysText(d.mount)}</b><span>${sysText(d.name)}</span></div>
+      <div class="sys-bar"><i style="width:${pct}%"></i></div>
+      <div class="sys-disk-foot"><span>${sysBytes(d.free)} 可用 / ${sysBytes(d.total)}</span><span>${sysText(d.kind)} · ${sysText(d.fs)}</span></div>
+    </div>`;
+  }).join('');
+
+  const pd = (s.physical_disks || []).map((p) => {
+    const parts = [sysText(p.model), sysText(p.interface)].filter((x) => x !== '—');
+    const name = parts.length ? parts.join(' · ') : '—';
+    const no = Number.isFinite(p.index) ? `磁盘 ${p.index}` : '';
+    return `<div class="sys-mod"><b>${name}</b><span>${no ? `${no} · ` : ''}${sysBytes(p.size)}</span></div>`;
+  }).join('');
+
+  body.innerHTML = `
+    <div class="setcard">
+      <div class="sc-head"><b>系统与硬件</b><em>基础信息 · 系统采样 / WMI</em></div>
+      <div class="sgrid">
+        ${sysLine(
+          sysField('CPU 型号', sysText(s.cpu)),
+          sysField('核心 / 线程', `${sysText(s.cores)} / ${sysText(s.threads)}`, 's2'),
+          sysField('基准频率', s.freq ? `${Math.round(s.freq)} MHz` : '—', 's1')
+        )}
+        ${sysLine(
+          sysField('物理内存', `${sysBytes(s.mem_used)} / ${sysBytes(s.mem_total)}`),
+          sysField('内存条', memSummary)
+        )}
+        ${sysLine(
+          sysField('显卡', sysText(s.gpu)),
+          sysField('显存', sysBytes(s.vram))
+        )}
+        ${sysLine(
+          sysField('主板型号', sysText(s.board_product)),
+          sysField('主板厂商', sysText(s.board_manufacturer))
+        )}
+      </div>
+      ${modules ? `<div class="sys-sub">内存条明细</div><div class="sys-mods">${modules}</div>` : ''}
+      <div class="sgrid sgrid-split">
+        ${sysLine(
+          sysField('操作系统', sysText(s.os), 's2'),
+          sysField('BIOS 版本', sysText(s.bios), 's1'),
+          sysField('内核版本', sysText(s.kernel), 's1'),
+          sysField('主机名', sysText(s.host), 's1'),
+          sysField('运行时长', sysDuration(s.uptime), 's1')
+        )}
+      </div>
+    </div>
+    <div class="setcard">
+      <div class="sc-head"><b>存储</b><em>基础信息 · 系统采样 / WMI</em></div>
+      <div class="sys-sub">磁盘</div>
+      ${disks ? `<div class="sys-disks">${disks}</div>` : '<div class="sys-none">未读到磁盘信息</div>'}
+      ${pd ? `<div class="sys-sub">物理磁盘</div><div class="sys-mods">${pd}</div>` : ''}
+    </div>
+    <div class="hintline">
+      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 7.4v3.4M8 5.2v.2" stroke-linecap="round"/></svg>
+      本页只读，不会上传任何信息；「—」表示该项读不到或 OEM 填了占位值。序列号与 MAC 不在展示范围。
+    </div>`;
+}
+
+async function loadSystem() {
+  if (H.sysBusy) return;
+  H.sysBusy = true;
+  renderSystem();
+  try {
+    H.sys = await invoke('sys_info');
+  } catch (err) {
+    H.sys = null;
+    console.warn('[hub] 读取系统信息失败', err);
+  } finally {
+    H.sysBusy = false;
+    renderSystem();
+  }
+}
+
 /** 只展示后端真实推来的指标；没有数据就是 N/A，不用假值顶上。 */
 function perfRead() {
   const m = H.perf.metrics || {};
@@ -897,6 +1047,7 @@ function bindEvents() {
   $('#btn-close').onclick = () => hideHub();
   $('#btn-quit').onclick = () => invoke('quit_app');
   $('#btn-check').onclick = () => (H.update?.has_update ? installUpdate() : checkUpdate());
+  $('#sys-refresh').onclick = () => loadSystem();
 
   document.addEventListener('click', async (e) => {
     // 导航 / 「完成」

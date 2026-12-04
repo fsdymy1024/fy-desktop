@@ -385,6 +385,7 @@ body[data-page="weather"] .page-weather,
 body[data-page="prefs"] .page-prefs,
 body[data-page="launcher"] .page-launcher,
 body[data-page="perf"] .page-perf,
+body[data-page="system"] .page-system,
 body[data-page="docs"] .page-docs,
 body[data-page="about"] .page-about {
   display: flex;
@@ -2190,6 +2191,183 @@ body[data-mat="spectrum"] .dlg {
   border-radius: 4px;
   padding: 1px 4px;
   white-space: nowrap;
+}
+
+/* ------------------------------- 系统信息（FR-32） ------------------------------- */
+
+.page-system .settings {
+  padding-right: 2px;
+}
+
+/* 信息按主体分行：同一主体（CPU / 内存 / 显卡…）的字段排在一行里。
+   整张卡共用一套列网格 —— 各行字段都落在同一批列起点上，
+   否则每行按自己的比例分宽度，行与行的标签就会错位，看着很乱。 */
+.page-system .sgrid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 13px 18px;
+  padding: 13px;
+}
+
+/* 行只做分组，字段直接进父网格 */
+.page-system .sline {
+  display: contents;
+}
+
+.page-system .sfield {
+  grid-column: span 3;
+  min-width: 0;
+}
+
+/* 系统段每项只占一列 */
+.page-system .sfield.s1 {
+  grid-column: span 1;
+}
+
+/* 操作系统占两列 */
+.page-system .sfield.s2 {
+  grid-column: span 2;
+}
+
+.page-system .sfield > span {
+  display: block;
+  font-size: 10px;
+  color: var(--ink3);
+  margin-bottom: 3px;
+}
+
+.page-system .sfield > b {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* 分段：硬件与系统之间一道普通线（上面本来就没有行线，不必加粗） */
+.page-system .sgrid-split {
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+
+.page-system .sys-sub {
+  padding: 9px 13px 4px;
+  font-size: 10px;
+  color: var(--ink3);
+  border-top: 1px solid var(--line);
+}
+
+/* 紧跟在卡头或网格后面的小节标题：上边框会与前一条线贴成双线，去掉它。 */
+.page-system .sc-head + .sys-sub,
+.page-system .sgrid + .sys-sub {
+  border-top: 0;
+  padding-top: 12px;
+}
+
+.page-system .sys-disks {
+  padding: 0 13px 10px;
+  display: grid;
+  gap: 6px;
+}
+
+/* 内存条明细、物理磁盘：跟上面的「系统与硬件」共用同一套 6 列网格，
+   所以这两处的第二列起点和上方第二列完全一致，值也左对齐；
+   不用 flex 的 space-between，否则值会被推到右边，跟上方错开。 */
+.page-system .sys-mods {
+  padding: 0 13px 10px;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px 18px;
+  align-items: start;
+}
+
+.page-system .sys-mod {
+  display: contents;
+}
+
+.page-system .sys-mod b {
+  grid-column: span 3;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.page-system .sys-mod span {
+  grid-column: span 3;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--ink2);
+  overflow-wrap: anywhere;
+}
+
+/* 窄屏改成两列，别把值挤成一条。
+   必须放在上面这些基础规则之后：同优先级下后写的才生效。 */
+@media (max-width: 560px) {
+  .page-system .sgrid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .page-system .sfield,
+  .page-system .sfield.s1,
+  .page-system .sfield.s2 {
+    grid-column: span 1;
+  }
+
+  .page-system .sys-mods {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .page-system .sys-mod b,
+  .page-system .sys-mod span {
+    grid-column: span 1;
+  }
+}
+
+.page-system .sys-none {
+  padding: 2px 13px 10px;
+  font-size: 10.5px;
+  color: var(--ink3);
+}
+
+.page-system .sys-disk {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.page-system .sys-disk-top,
+.page-system .sys-disk-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 10.5px;
+}
+
+.page-system .sys-disk-top b {
+  font-weight: 600;
+}
+
+.page-system .sys-disk-top span,
+.page-system .sys-disk-foot {
+  color: var(--ink2);
+}
+
+.page-system .sys-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--card2);
+  margin: 7px 0 5px;
+  overflow: hidden;
+}
+
+.page-system .sys-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
 /* ==========================================================================
