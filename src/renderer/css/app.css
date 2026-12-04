@@ -44,6 +44,32 @@
     inset 0 -1px 1px rgba(110, 150, 255, 0.10);
   --accent: #e2622c;
 
+  /* 色谱 · 系统入口专属色：卡片与「全部系统入口」浮层共用一份，
+     改这里两边同步，不再出现卡片换了色、浮层还停在通用蓝色的情况。 */
+  --launcher-tint-1: #fda4af;
+  --launcher-tint-2: #fb7185;
+  --launcher-tint-3: #fecdd3;
+  --launcher-glow-1: rgba(251, 113, 133, 0.32);
+  --launcher-glow-2: rgba(253, 164, 175, 0.24);
+  --launcher-glow-3: rgba(225, 29, 72, 0.2);
+  --launcher-stroke: rgba(253, 164, 175, 0.26);
+  /* 浮层是不透明面板，底色用同色系暗调；其余按浮层里的层级降透明度 */
+  --launcher-pop-bg: rgba(38, 28, 34, 0.985);
+  --launcher-pop-hover: rgba(251, 113, 133, 0.16);
+  --launcher-pop-btn: rgba(253, 164, 175, 0.1);
+  --launcher-pop-btn-hover: rgba(253, 164, 175, 0.18);
+  --launcher-pop-field: rgba(253, 164, 175, 0.08);
+
+  /* 色谱 · 桌面收纳面板专属色（品红）：和组件一色一类的思路，
+     面板也有一色，不与天气/时钟/系统入口等撞色。 */
+  --org-tint-1: #f0abfc;
+  --org-tint-2: #d946ef;
+  --org-tint-3: #fae8ff;
+  --org-glow-1: rgba(217, 70, 239, 0.3);
+  --org-glow-2: rgba(240, 171, 252, 0.22);
+  --org-glow-3: rgba(162, 28, 175, 0.18);
+  --org-stroke: rgba(240, 171, 252, 0.26);
+
   --shadow: 0 20px 44px -26px rgba(46, 28, 14, 0.62),
     0 3px 8px -4px rgba(46, 28, 14, 0.22);
 
@@ -2613,13 +2639,26 @@ body[data-material="spectrum"] .bar,
   --stroke: rgba(103, 232, 249, 0.26);
 }
 .card[data-material="spectrum"][data-kind="launcher"] {
-  --tint-1: #cbd5e1;
-  --tint-2: #94a3b8;
-  --tint-3: #e2e8f0;
-  --glow-1: rgba(148, 163, 184, 0.28);
-  --glow-2: rgba(203, 213, 225, 0.2);
-  --glow-3: rgba(100, 116, 139, 0.16);
-  --stroke: rgba(203, 213, 225, 0.22);
+  --tint-1: var(--launcher-tint-1);
+  --tint-2: var(--launcher-tint-2);
+  --tint-3: var(--launcher-tint-3);
+  --glow-1: var(--launcher-glow-1);
+  --glow-2: var(--launcher-glow-2);
+  --glow-3: var(--launcher-glow-3);
+  --stroke: var(--launcher-stroke);
+}
+
+/* 「全部系统入口」浮层虽然按卡片的 data-material 走，但通用色谱的 --pop-*
+   是蓝色的；这里把浮层也接到系统入口自己的色板上，和卡片一起变色。 */
+#launcher-pop[data-material="spectrum"] {
+  --pop-bg: var(--launcher-pop-bg);
+  --pop-bd: var(--launcher-stroke);
+  --pop-line: var(--launcher-stroke);
+  --pop-hover: var(--launcher-pop-hover);
+  --pop-ink-hl: var(--launcher-tint-1);
+  --pop-btn: var(--launcher-pop-btn);
+  --pop-btn-hover: var(--launcher-pop-btn-hover);
+  --pop-field: var(--launcher-pop-field);
 }
 .card[data-material="spectrum"][data-kind="notes"] {
   --tint-1: #fde68a;
@@ -2629,6 +2668,33 @@ body[data-material="spectrum"] .bar,
   --glow-2: rgba(253, 230, 138, 0.24);
   --glow-3: rgba(217, 119, 6, 0.2);
   --stroke: rgba(253, 230, 138, 0.26);
+}
+
+/* 桌面收纳面板在色谱里也有自己的专属色（品红），和卡片同风格：
+   .surface::after 平时是噪点，这里换成 screen 折射光；内容层仍是 z-index 2。 */
+body[data-material="spectrum"] .panel {
+  --tint-1: var(--org-tint-1);
+  --tint-2: var(--org-tint-2);
+  --tint-3: var(--org-tint-3);
+  --glow-1: var(--org-glow-1);
+  --glow-2: var(--org-glow-2);
+  --glow-3: var(--org-glow-3);
+  --stroke: var(--org-stroke);
+}
+body[data-material="spectrum"] .panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 1;
+  mix-blend-mode: screen;
+  background-image: radial-gradient(140% 100% at 2% -12%, var(--glow-1) 0%, transparent 62%),
+    radial-gradient(120% 95% at 104% 112%, var(--glow-2) 0%, transparent 60%),
+    linear-gradient(115deg, transparent 38%, var(--glow-3) 100%);
+  /* 盖掉 .surface::after 给噪点用的 140px 平铺，折射光要整面一层 */
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
 }
 
 /* 卡片背后偏暗时自动切浅色字（由前端采样底图后加 .on-dark） */
@@ -3255,8 +3321,8 @@ body[data-material="spectrum"] .bar,
 }
 
 .lk-more:hover {
-  background: rgba(226, 98, 44, 0.16);
-  color: var(--accent);
+  background: var(--glow-2, rgba(226, 98, 44, 0.16));
+  color: var(--tint-2, var(--accent));
 }
 
 .lk-grid {
@@ -3284,7 +3350,7 @@ body[data-material="spectrum"] .bar,
 }
 
 .lk-slot:hover {
-  background: rgba(226, 98, 44, 0.14);
+  background: var(--glow-2, rgba(226, 98, 44, 0.14));
 }
 
 .lk-slot svg {
@@ -3420,8 +3486,8 @@ body[data-material="spectrum"] .bar,
 }
 
 .lp-cats button.on {
-  background: rgba(226, 98, 44, 0.18);
-  color: #f0a67c;
+  background: var(--pop-btn-hover, rgba(226, 98, 44, 0.18));
+  color: var(--pop-ink-hl, #f0a67c);
   font-weight: 600;
 }
 

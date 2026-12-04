@@ -6,7 +6,7 @@
      玻璃 = 深蓝黑（和桌面玻璃卡同一族）
      暮色 = 深棕磨砂
      石墨 = 中性深灰
-     色谱 = 透明卡面，叠加按 data-kind 变化的彩色折射光
+     色谱 = 控制中心专属青柠色，叠彩色折射光（与桌面色谱同风格）
    改材质时 body[data-mat] 一变，整窗跟着走 —— 和桌面组件、收纳面板同步。
    ========================================================================== */
 
@@ -100,15 +100,38 @@ body[data-mat="solid"] .app {
   --bd: rgba(255, 255, 255, 0.09);
 }
 
+/* 色谱：控制中心不是某个组件，而是有自己专属的一色（青柠）。
+   风格沿用桌面色谱：颜色只给文字与图形，另叠一层 screen 彩色折射光。 */
 body[data-mat="spectrum"] .app {
-  --ink: rgba(246, 249, 255, 0.95);
-  --ink2: rgba(246, 249, 255, 0.58);
-  --ink3: rgba(246, 249, 255, 0.36);
-  --line: rgba(255, 255, 255, 0.1);
-  --line2: rgba(255, 255, 255, 0.14);
-  --hover: rgba(140, 190, 255, 0.12);
-  --bg: linear-gradient(168deg, #2a3550 0%, #1c2438 58%, #141a2a 100%);
-  --bd: rgba(255, 255, 255, 0.12);
+  --ink: rgba(247, 250, 240, 0.95);
+  --ink2: rgba(247, 250, 240, 0.6);
+  --ink3: rgba(247, 250, 240, 0.38);
+  --line: rgba(190, 242, 100, 0.12);
+  --line2: rgba(190, 242, 100, 0.18);
+  --card: rgba(190, 242, 100, 0.05);
+  --card2: rgba(190, 242, 100, 0.08);
+  --hover: rgba(190, 242, 100, 0.12);
+  --accent: #a3e635;
+  --accent-soft: rgba(163, 230, 53, 0.16);
+  --bg: linear-gradient(168deg, #252a1e 0%, #1b2018 58%, #14170f 100%);
+  --bd: rgba(190, 242, 100, 0.16);
+  --glow-1: rgba(163, 230, 53, 0.3);
+  --glow-2: rgba(190, 242, 100, 0.22);
+  --glow-3: rgba(132, 204, 22, 0.18);
+}
+
+/* 和桌面 .card[data-material="spectrum"]::after 同一套折射光：
+   盖在底色上、用 screen 提亮，z-index 1；内容提到 2，不受染色。 */
+body[data-mat="spectrum"] .app::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  background-image: radial-gradient(120% 90% at 0% -10%, var(--glow-1) 0%, transparent 62%),
+    radial-gradient(110% 85% at 105% 110%, var(--glow-2) 0%, transparent 60%),
+    linear-gradient(115deg, transparent 38%, var(--glow-3) 100%);
 }
 
 /* 和桌面层同一套缩放哲学：设计稿按 900×620 画，窗口物理尺寸 = 设计尺寸 × UI 缩放，
@@ -135,6 +158,9 @@ body[data-mat="spectrum"] .app {
 /* ------------------------------- 标题栏 ------------------------------- */
 
 .tb {
+  /* 色谱的折射光在 .app::after（z-index 1），内容层要压在它上面 */
+  position: relative;
+  z-index: 2;
   height: 42px;
   flex: 0 0 42px;
   display: flex;
@@ -206,6 +232,8 @@ body[data-mat="spectrum"] .app {
 /* ------------------------------- 主体 ------------------------------- */
 
 .body {
+  position: relative;
+  z-index: 2;
   flex: 1;
   display: flex;
   min-height: 0;
@@ -764,7 +792,7 @@ body[data-page="about"] .page-about {
 }
 
 .matbtn[data-m="spectrum"] i {
-  background: linear-gradient(135deg, #4aa3ff 0%, #a78bfa 34%, #34d399 67%, #fbbf24 100%);
+  background: linear-gradient(135deg, #4aa3ff 0%, #a78bfa 20%, #fb7185 38%, #a3e635 58%, #34d399 78%, #fbbf24 100%);
 }
 
 .matbtn.on {
@@ -1427,7 +1455,7 @@ body[data-mat="solid"] .dlg {
 }
 
 body[data-mat="spectrum"] .dlg {
-  background: linear-gradient(170deg, rgba(42, 53, 80, 0.99), rgba(20, 26, 42, 0.99));
+  background: linear-gradient(170deg, rgba(48, 56, 34, 0.99), rgba(24, 28, 18, 0.99));
 }
 
 .dlg-head {
