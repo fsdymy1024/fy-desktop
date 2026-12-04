@@ -723,4 +723,6 @@ export const REGISTRY = {
   }
 };
 
-export const ORDER = ['weather', 'clock', 'calendar', 'system', 'network', 'perf', 'launcher', 'notes', 'digital'];
+// 游戏性能是游戏场景的信息面板，尺寸/用途都和桌面组件不同，
+// 只在「游戏性能」页管理，不进「添加组件」画廊。
+export const ORDER = ['weather', 'clock', 'calendar', 'system', 'network', 'launcher', 'notes', 'digital'];
