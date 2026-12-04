@@ -736,8 +736,12 @@ function renderSystem() {
 
   const disks = (s.disks || []).map((d) => {
     const pct = d.total > 0 ? Math.round((d.free / d.total) * 100) : 0;
+    // 卷标是用户起的名字（如 "Windows"），型号才是硬件身份；
+    // 两个字段分开，型号在前、卷标跟在后面，都读不到就不显示。
+    const parts = [sysText(d.model), sysText(d.label)].filter((x) => x !== '—');
+    const name = parts.length ? parts.join(' · ') : '—';
     return `<div class="sys-disk">
-      <div class="sys-disk-top"><b>${sysText(d.mount)}</b><span>${sysText(d.name)}</span></div>
+      <div class="sys-disk-top"><b>${sysText(d.mount)}</b><span>${name}</span></div>
       <div class="sys-bar"><i style="width:${pct}%"></i></div>
       <div class="sys-disk-foot"><span>${sysBytes(d.free)} 可用 / ${sysBytes(d.total)}</span><span>${sysText(d.kind)} · ${sysText(d.fs)}</span></div>
     </div>`;

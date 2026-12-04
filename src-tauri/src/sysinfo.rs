@@ -8,7 +8,13 @@ use serde::Serialize;
 
 #[derive(Serialize, Clone, Default, Debug)]
 pub struct DiskInfo {
-    pub name: String,
+    /// 卷标：用户给这个卷起的名字（如 "Windows" / "系统"）。
+    /// 它是卷自己的身份，**不是**硬件型号 —— 两者必须分开存，
+    /// 混成一个字段会让「型号」变成卷标（Windows 上卷标往往就叫 Windows）。
+    pub label: String,
+    /// 所在物理盘的型号。由 WMI 关联类按 index 精确映射，
+    /// 不按容量猜（两块同容量的盘会张冠李戴）。
+    pub model: String,
     pub mount: String,
     pub total: u64,
     pub free: u64,
@@ -122,7 +128,8 @@ pub fn collect() -> SysInfo {
                 continue;
             }
             out.disks.push(DiskInfo {
-                name: clean(&d.name().to_string_lossy()),
+                label: clean(&d.name().to_string_lossy()),
+                model: String::new(),
                 mount,
                 total: d.total_space(),
                 free: d.available_space(),
@@ -145,15 +152,14 @@ pub fn collect() -> SysInfo {
             out.physical_disks = hw.physical_disks;
             // 卷 → 物理盘：用 WMI 关联类查出的真实映射。
             // 以前是「按容量最接近」猜型号，两块同容量的盘会把型号安到对方头上。
+            // 卷标与型号是两个字段：卷标是用户起的名字（如 "Windows"），
+            // 型号才是硬件身份，所以这里不再因为卷标有值就跳过映射。
             for d in out.disks.iter_mut() {
-                if !d.name.is_empty() {
-                    continue; // 卷标本身就有值，不用覆盖
-                }
                 // 挂载点是 "C:\"，WMI 里是 "C:"
                 let key = d.mount.trim().trim_end_matches('\\');
                 if let Some((_, idx)) = hw.volume_disk.iter().find(|(v, _)| v == key) {
                     if let Some(p) = out.physical_disks.iter().find(|p| p.index == *idx) {
-                        d.name = p.model.clone();
+                        d.model = p.model.clone();
                     }
                 }
             }
@@ -573,21 +579,48 @@ mod tests {
     }
 
     /// 卷 → 物理盘的型号必须来自真实关联，不能靠容量猜。
-    /// 两块容量接近的盘最容易张冠李戴，这里逐个核对 index 是否对得上。
+    /// 两块容量接近的盘最容易张冠李戴，这里逐个核对型号是否在物理盘列表里。
+    ///
+    /// 注意断言的是 `model` 而不是 `label`：卷标是用户起的名字
+    /// （CI 机器上 C: 的卷标就叫 "Windows"），拿它去比物理盘型号必然对不上。
     #[cfg(windows)]
     #[test]
     fn volumes_map_to_the_right_physical_disk() {
         let s = super::collect();
         for d in s.disks.iter() {
-            if d.name.is_empty() {
-                continue; // 没查到型号的卷跳过
+            if d.model.is_empty() {
+                continue; // 没映射到物理盘的卷跳过
             }
             // 型号应当能在物理盘列表里找到同名的那块
             assert!(
-                s.physical_disks.iter().any(|p| p.model == d.name),
+                s.physical_disks.iter().any(|p| p.model == d.model),
                 "{} 的型号 {} 不在物理盘列表里，说明是猜出来的",
                 d.mount,
-                d.name
+                d.model
+            );
+        }
+    }
+
+    /// 卷标与型号必须是两个字段。
+    ///
+    /// sysinfo 在 Windows 上返回的 `Disk::name()` 是**卷标**（volume label），
+    /// 不是硬件型号：Windows 上卷标常叫 "Windows" / "系统"。
+    /// 两者混成一个字段时，磁盘卡片会把 C: 显示成 "Windows" 而不是硬盘型号，
+    /// 测试也会拿卷标去比物理盘型号而误报。
+    #[cfg(windows)]
+    #[test]
+    fn volume_label_is_not_the_disk_model() {
+        let s = super::collect();
+        for d in s.disks.iter() {
+            if d.model.is_empty() {
+                continue;
+            }
+            // 型号是硬件身份，不能是用户起的卷标
+            assert!(
+                !d.model.eq_ignore_ascii_case(&d.label),
+                "{} 的型号 {} 与卷标相同，卷标被当成了型号",
+                d.mount,
+                d.model
             );
         }
     }
