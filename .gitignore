@@ -16,6 +16,7 @@ docs/*.json
 docs/*.png
 docs/*.txt
 .tmp/
+tmp/
 
 # 系统
 .DS_Store
