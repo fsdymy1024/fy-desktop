@@ -200,6 +200,9 @@ function setGlobalMaterial(mat) {
 /** 允许的尺寸档位。日历/备忘录塞不下正方形，只给中/大 */
 const sizesOf = (kind) => REGISTRY[kind]?.sizes || ['m'];
 
+/** 关掉桌面展示只改 visible，不删配置：指标和坐标都要留住。 */
+const isShown = (w) => !!w && w.visible !== false;
+
 /** 实际尺寸：perf 跟指标数走，其余组件跟档位走。后端 normalize 用的是同一套算法。 */
 function dimsForWidget(w, size = w.size || 'm') {
   return w.kind === 'perf' ? perfDims((w.metrics || []).length) : dimsOf(size);
@@ -242,6 +245,12 @@ function normalizeSizes() {
     a.x < b.x + b.w + GAP && a.x + a.w + GAP > b.x && a.y < b.y + b.h + GAP && a.y + a.h + GAP > b.y;
   const placed = [];
   for (const w of S.cfg.widgets) {
+    // 隐藏卡片不占桌面位置：只把自己的坐标规整一下，不参与让位、也不挡别的卡
+    if (!isShown(w)) {
+      w.x = Math.round(w.x / GRID) * GRID;
+      w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - w.h)) / GRID) * GRID;
+      continue;
+    }
     let guard = 0;
     while (guard++ < 40) {
       const hit = placed.find((o) => clash(w, o));
@@ -340,7 +349,8 @@ function renderWidgets() {
   const host = $('#widgets');
 
   for (const [id, m] of [...S.mounted]) {
-    if (!S.cfg.widgets.some((w) => w.id === id)) {
+    const live = S.cfg.widgets.find((w) => w.id === id);
+    if (!live || !isShown(live)) {
       m.inst?.destroy?.();
       m.el.remove();
       S.mounted.delete(id);
@@ -348,6 +358,7 @@ function renderWidgets() {
   }
 
   for (const w of S.cfg.widgets) {
+    if (!isShown(w)) continue;
     let m = S.mounted.get(w.id);
     if (!m) {
       m = buildCard(w);
@@ -551,7 +562,7 @@ function refLines(exceptId, withOrg = true) {
   const xs = [];
   const ys = [];
   for (const o of S.cfg.widgets) {
-    if (o.id === exceptId) continue;
+    if (o.id === exceptId || !isShown(o)) continue;
     xs.push({ v: o.x, kind: 'left' }, { v: o.x + o.w / 2, kind: 'center' }, { v: o.x + o.w, kind: 'right' });
     ys.push({ v: o.y, kind: 'top' }, { v: o.y + o.h / 2, kind: 'center' }, { v: o.y + o.h, kind: 'bottom' });
   }
@@ -665,11 +676,27 @@ function startDrag(e, el, w) {
 /**
  * opts.anchor = 'top-center' 时固定放到屏幕顶边中间（游戏性能页的「添加到桌面」）；
  * opts.metrics 是 perf 组件横排要显示的指标 key 列表，随卡片一起落盘。
+ * opts.hidden 先建卡但不显示（游戏性能页在没卡片时先记住用户的指标选择）。
  * 其余入口（组件库 / 托盘）不传 opts，仍走 freeSpot 找空位。
  */
 function addWidget(kind, size, material, opts = {}) {
   const def = REGISTRY[kind];
   if (!def) return;
+  // 性能卡片用固定 id；隐藏卡片还没广播回控制中心时重复点选也不会建出两张。
+  const old = opts.id ? S.cfg.widgets.find((x) => x.id === opts.id) : null;
+  if (old) {
+    if (Array.isArray(opts.metrics)) {
+      old.metrics = opts.metrics.slice();
+      const [cw, ch] = perfDims(old.metrics.length);
+      old.w = cw;
+      old.h = ch;
+    }
+    if (!opts.hidden) old.visible = true;
+    renderWidgets();
+    save();
+    if (!opts.hidden) toast(`已添加「${def.name}」${SIZE_LABEL[old.size || 'm']}号`);
+    return;
+  }
   // 组件库按档位分组列出，点的是「哪个组件的哪一档」，别一律按默认档加
   const want = sizesOf(kind).includes(size) ? size : def.def || 'm';
   // perf 的宽度跟指标数走，其余组件仍按档位固定尺寸
@@ -683,7 +710,7 @@ function addWidget(kind, size, material, opts = {}) {
     spot = freeSpot(w, h);
   }
   const widget = {
-    id: `${kind}-${Date.now().toString(36)}`,
+    id: opts.id || `${kind}-${Date.now().toString(36)}`,
     kind,
     x: spot.x,
     y: spot.y,
@@ -693,13 +720,15 @@ function addWidget(kind, size, material, opts = {}) {
     // 点材质按钮时 setGlobalMaterial 已经把全局统一应用过了，这里带上同一个值；
     // 下次再改全局会被统一清空。真正算「单卡覆盖」的只有右键换材质。
     // 空串＝跟随全局，老配置 / 托盘添加都走这条。
-    material: material || ''
+    material: material || '',
+    // 隐藏卡片仍留在配置里，指标和位置跟着一起持久化
+    visible: !opts.hidden
   };
   if (Array.isArray(opts.metrics)) widget.metrics = opts.metrics.slice();
   S.cfg.widgets.push(widget);
   renderWidgets();
   save();
-  toast(`已添加「${def.name}」${SIZE_LABEL[want]}号`);
+  if (!opts.hidden) toast(`已添加「${def.name}」${SIZE_LABEL[want]}号`);
 }
 
 function removeWidget(id) {
@@ -721,7 +750,7 @@ function freeSpot(w, h) {
   const org = S.cfg.organizer;
   const orgEdge = org && org.enabled !== false ? org.x : S.design.w;
   const limitX = Math.max(pad + w, orgEdge - 20);
-  const boxes = S.cfg.widgets.map((o) => ({ x: o.x, y: o.y, w: o.w, h: o.h }));
+  const boxes = S.cfg.widgets.filter(isShown).map((o) => ({ x: o.x, y: o.y, w: o.w, h: o.h }));
   const clash = (a) =>
     boxes.some((b) => a.x < b.x + b.w + GAP && a.x + a.w + GAP > b.x && a.y < b.y + b.h + GAP && a.y + a.h + GAP > b.y);
 
@@ -1081,6 +1110,7 @@ function needsShot() {
   if (!S.cfg.glass) return false;
   if (S.cfg.material !== 'solid' && S.cfg.material !== 'spectrum') return true; // 收纳面板跟随全局
   return (S.cfg.widgets || []).some((w) => {
+    if (!isShown(w)) return false;
     const m = w.material || S.cfg.material;
     return m === 'glass' || m === 'dusk';
   });
@@ -1286,16 +1316,23 @@ function updateHit() {
     });
 }
 
-/** 写入配置。后端返回它最终采纳的那份（含新的 rev），
+function flushSave() {
+  clearTimeout(save._t);
+  invoke('save_config', { config: S.cfg })
+    .then(adoptConfig)
+    .catch((e) => console.error('[fy] 保存失败', e));
+}
+
+/** 写入配置（320ms 防抖）。后端返回它最终采纳的那份（含新的 rev），
  *  这里只取 rev / 分组 / 天气——这三样是后端命令也会改的，前端副本可能已经落后。 */
 function save() {
   clearTimeout(save._t);
-  save._t = setTimeout(() => {
-    invoke('save_config', { config: S.cfg })
-      .then(adoptConfig)
-      .catch((e) => console.error('[fy] 保存失败', e));
-  }, 320);
+  save._t = setTimeout(flushSave, 320);
 }
+
+// 退出 / 切走时把防抖窗口里还没发的改动补上（指标、拖拽位置等）
+window.addEventListener('pagehide', flushSave);
+window.addEventListener('beforeunload', flushSave);
 
 /** 采纳后端给的配置片段。rev 必须跟上，否则下一次整份回传会被判成过期。 */
 function adoptConfig(cfg) {
@@ -1334,8 +1371,10 @@ function handleHubAction(a) {
   switch (a.type) {
     case 'add-widget':
       addWidget(a.kind, a.size || 'm', a.material || '', {
+        id: a.id,
         anchor: a.anchor,
-        metrics: a.metrics
+        metrics: a.metrics,
+        hidden: !!a.hidden
       });
       break;
     case 'set-perf-metrics': {
@@ -1346,7 +1385,10 @@ function handleHubAction(a) {
       const [cw, ch] = perfDims(w.metrics.length);
       w.w = cw;
       w.h = ch;
-      if (w.y === 4 * GRID) {
+      w.x = Math.round(clamp(w.x, 0, Math.max(0, S.design.w - cw)));
+      w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - ch)));
+      // 只有正显示且还在顶边锚点时才重新居中；隐藏时改指标不能动用户位置
+      if (isShown(w) && w.y === 4 * GRID) {
         w.x = Math.max(4 * GRID, Math.round(((S.design.w - cw) / 2) / GRID) * GRID);
       }
       const m = S.mounted.get(w.id);
@@ -1354,6 +1396,16 @@ function handleHubAction(a) {
         place(m.el, w);
         m.inst?.setMetrics?.(w.metrics);
       }
+      save();
+      break;
+    }
+    case 'set-widget-visible': {
+      // 关掉桌面展示只藏卡片，不删配置：metrics / x / y 全部原样留住。
+      const w = S.cfg.widgets.find((x) => x.id === a.id);
+      if (!w) break;
+      w.visible = !!a.visible;
+      renderWidgets();
+      ensureGlass();
       save();
       break;
     }

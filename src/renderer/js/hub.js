@@ -160,7 +160,7 @@ async function boot() {
   H.entries = Array.isArray(b.launcher_entries) ? b.launcher_entries : [];
   // 桌面上已有性能组件时，预览沿用它的指标顺序；切换模式后 FPS 由 setPerfMode 补上
   const perfW = (H.cfg.widgets || []).find((w) => w.kind === 'perf');
-  if (perfW && Array.isArray(perfW.metrics) && perfW.metrics.length) H.perf.picked = perfW.metrics.slice();
+  if (perfW && Array.isArray(perfW.metrics)) H.perf.picked = perfW.metrics.slice();
   H.perf.admin = !!H.cfg.perf_admin;
 
   restorePosition();
@@ -387,6 +387,9 @@ function renderWidgets() {
         meta = `显示秒：${H.cfg.show_seconds !== false ? '开' : '关'}<br><em>关掉秒后字号会自动放大一档</em>`;
       } else if (w.kind === 'system') {
         meta = `${esc(def.desc || '')}<br><em>Windows 快速启动开启时，关机不会让运行时长归零</em>`;
+      }
+      if (w.visible === false) {
+        meta = `${meta}${meta ? '<br>' : ''}<em>桌面显示已关闭 · 设置已保留</em>`;
       }
 
       const canRemove = widgets.length > 1;
@@ -763,7 +766,8 @@ function renderPerf() {
   }
   const desktopToggle = $('#perf-add-desktop');
   if (desktopToggle) {
-    const on = !!perfWidgetId();
+    const w = perfWidget();
+    const on = !!w && w.visible !== false;
     desktopToggle.classList.toggle('on', on);
     desktopToggle.setAttribute('aria-pressed', String(on));
     const knob = desktopToggle.querySelector('.switch');
@@ -788,16 +792,21 @@ function perfWidgetMetrics() {
   return perfPickOrder().filter((k) => k !== 'fps' || H.perf.mode === 'game');
 }
 
-/** 桌面上那张性能组件的 id（一个整体，只有一个）。 */
-function perfWidgetId() {
-  return (H.cfg?.widgets || []).find((w) => w.kind === 'perf')?.id || '';
+/** 性能卡片只有一个；关掉桌面展示时它仍在配置里（visible=false），不能按 id 找不到就重建。 */
+function perfWidget() {
+  return (H.cfg?.widgets || []).find((w) => w.kind === 'perf') || null;
 }
 
-/** 控制中心点选变动后，把新的指标列表推给桌面组件；没加过就什么都不做。 */
+/** 控制中心点选变动后，把指标推给配置里的性能卡片；
+ *  还没建过就先建一张隐藏的，让选择立刻落盘，换机/重启也不会回到默认。 */
 function syncPerfMetrics() {
-  const id = perfWidgetId();
-  if (!id) return;
-  send({ type: 'set-perf-metrics', id, metrics: perfWidgetMetrics() });
+  const metrics = perfWidgetMetrics();
+  const w = perfWidget();
+  if (!w) {
+    send({ type: 'add-widget', id: 'perf', kind: 'perf', size: 'm', anchor: 'top-center', metrics, hidden: true });
+    return;
+  }
+  send({ type: 'set-perf-metrics', id: w.id, metrics });
 }
 
 function togglePerfPick(key) {
@@ -823,15 +832,17 @@ function setPerfMode(mode) {
 }
 
 function togglePerfDesktop() {
-  const id = perfWidgetId();
-  if (id) {
-    send({ type: 'remove-widget', id });
-    toast('已关闭桌面性能组件');
+  const w = perfWidget();
+  if (w) {
+    // 只切可见性，不删卡：指标和拖过的位置原样留在配置里。
+    const on = w.visible !== false;
+    send({ type: 'set-widget-visible', id: w.id, visible: !on });
+    toast(on ? '已关闭桌面显示（设置已保留）' : '已恢复桌面显示');
     return;
   }
   const metrics = perfWidgetMetrics();
   if (!metrics.length) return toast('先在「实时指标」里选至少一个指标');
-  send({ type: 'add-widget', kind: 'perf', size: 'm', anchor: 'top-center', metrics });
+  send({ type: 'add-widget', id: 'perf', kind: 'perf', size: 'm', anchor: 'top-center', metrics });
   toast('已把性能组件添加到屏幕顶边中间');
 }
 

@@ -83,6 +83,10 @@ pub struct WidgetCfg {
     /// 空或指向已删除的地区 = 跟随第一个地区。
     #[serde(default)]
     pub weather_region: String,
+    /// 是否显示在桌面。游戏性能关掉桌面展示时只改成 false，
+    /// 卡片连同 metrics/x/y 一起留住，下次打开或重启都能恢复。
+    #[serde(default = "d_true")]
+    pub visible: bool,
 }
 
 fn d_size() -> String {
@@ -284,6 +288,7 @@ fn widget(kind: &str, x: f64, y: f64) -> WidgetCfg {
         material: String::new(),
         metrics: Vec::new(),
         weather_region: String::new(),
+        visible: true,
     }
 }
 
@@ -618,11 +623,44 @@ mod tests {
             material: String::new(),
             metrics: vec!["cpu".into(), "mem".into(), "fps".into()],
             weather_region: String::new(),
+            visible: true,
         });
         normalize(&mut c, 1920.0, 1080.0);
         let w = c.widgets.last().unwrap();
         assert_eq!((w.w, w.h), perf_dims(3));
         assert!(w.w < 210.0, "3 个指标不该占满中号卡的宽度");
+    }
+
+    #[test]
+    fn hidden_perf_widget_keeps_metrics_and_position_roundtrip() {
+        let mut c = sample();
+        let (pw, ph) = perf_dims(2);
+        c.widgets.push(WidgetCfg {
+            id: "perf-hidden".into(),
+            kind: "perf".into(),
+            x: 312.0,
+            y: 96.0,
+            size: "m".into(),
+            w: pw,
+            h: ph,
+            material: String::new(),
+            metrics: vec!["cpu".into(), "down".into()],
+            weather_region: String::new(),
+            visible: false,
+        });
+        // 模拟写盘 → 应用/电脑重启后重新读盘
+        let json = serde_json::to_string(&c).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        let w = back.widgets.iter().find(|w| w.id == "perf-hidden").unwrap();
+        assert!(!w.visible, "关掉桌面展示不能把卡片从配置里删掉");
+        assert_eq!(w.metrics, vec!["cpu".to_string(), "down".to_string()]);
+        assert_eq!((w.x, w.y), (312.0, 96.0));
+
+        // 老配置没有 visible 字段时按显示处理，升级不会把卡片藏掉
+        let old = json.replace(",\"visible\":false", "");
+        let back2: Config = serde_json::from_str(&old).unwrap();
+        let w2 = back2.widgets.iter().find(|w| w.id == "perf-hidden").unwrap();
+        assert!(w2.visible);
     }
 
     #[test]
