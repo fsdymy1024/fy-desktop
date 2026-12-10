@@ -528,6 +528,11 @@ v1.1 把 4.3.5 那三个浮层整体搬进独立的 `hub` 窗口。动机不是�
 标题行仍用正文字体，只有绘图区这一层换字体。Bahnschrift 的 x 高度比正文字体小一点，
 副信息因此从 8px 抬到 8.5px。
 
+字重取 Light（`300`）——这已经是 Bahnschrift 的下限（它只提供 300~700）。再想细就得换字体：
+拉丁窄体里可选的免费字体有 Roboto Condensed / Barlow Condensed（Google Fonts，300 与 200），
+中文细体有 MiSans Thin/Light、HarmonyOS Sans Light、Noto Sans SC Light。换字体时把文件放进
+`src/renderer/assets/` 用 `@font-face` 引，别依赖用户自己装——只有装进包里才在别人机器上也一样细。
+
 **每列一色**（CPU 青、内存紫、磁盘琥珀、网络绿、显卡粉、FPS 橙）：桌上同时摆着天气、
 时钟、网络几张卡，只靠名字区分六列指标眼睛要来回扫；颜色是给「第几列是什么」用的索引，
 不是装饰。色相同时用在圆点、走势线、面积渐变和色谱材质的列底上。
