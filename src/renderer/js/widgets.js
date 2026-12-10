@@ -782,14 +782,15 @@ export const REGISTRY = {
       let built = null;
       let cols = [];
 
-      /** 时间列自己不产生数据，只按分钟走；和时钟一样受「显示秒」开关控制 */
+      /** 时间列自己不产生数据，只按分钟走；和时钟一样受「显示秒」开关控制。
+       *  它没有副信息行：星期挪到绘图区右下角，空出来的高度让时间整体往下落。 */
       const TIME_HTML = `<div class="pf-item pf-time" data-key="time">
           <div class="pf-head"><i class="pf-dot"></i><span class="pf-n">时间</span><em class="pf-cap"></em></div>
           <div class="pf-plot">
             <div class="pf-data">
               <div class="pf-v"></div>
-              <div class="pf-sub"><span></span></div>
             </div>
+            <em class="pf-week"></em>
           </div>
         </div>`;
 
@@ -858,7 +859,7 @@ export const REGISTRY = {
         const d = new Date();
         col.refs.cap.textContent = `${d.getMonth() + 1}/${d.getDate()}`;
         col.refs.value.innerHTML = `<b>${pad2(d.getHours())}:${pad2(d.getMinutes())}</b>${secSpan(d.getSeconds())}`;
-        col.refs.sub[0].textContent = `周${WEEK[d.getDay()]}`;
+        col.refs.week.textContent = `周${WEEK[d.getDay()]}`;
       };
 
       const paintMetric = (col) => {
@@ -901,6 +902,7 @@ export const REGISTRY = {
             temp: el.querySelector('.pf-temp'),
             value: el.querySelector('.pf-v'),
             sub: [...el.querySelectorAll('.pf-sub span')],
+            week: el.querySelector('.pf-week'),
             spark: el.querySelector('.pf-spark')
           }
         }));
