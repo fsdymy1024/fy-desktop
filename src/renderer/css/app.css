@@ -756,7 +756,8 @@ body[data-glass="1"] .surface::before {
 }
 
 /* 色谱材质：一列一色，颜色本身就是分界，所以不画分隔线。
-   底色从列顶往下一路淡出，色相与圆点 / 走势线同源，扫一眼就知道哪列是哪个指标。 */
+   底色必须到列的两侧就淡没：铺满整列的话，相邻两列的不同色块会在列缝处撞出一条硬边，
+   看起来还是一条分隔线。改成顶部居中的柔光后，列与列之间没有可辨认的竖线。 */
 .card[data-material="spectrum"][data-kind="perf"] .pf-item {
   border-left: 0;
 }
@@ -766,8 +767,8 @@ body[data-glass="1"] .surface::before {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: linear-gradient(180deg, var(--pf-hue, var(--accent)), transparent 78%);
-  opacity: .18;
+  background: radial-gradient(70% 110% at 50% -10%, var(--pf-hue, var(--accent)), transparent 72%);
+  opacity: .2;
 }
 
 /* --- 系统监视 --- */
