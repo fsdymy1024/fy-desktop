@@ -168,8 +168,12 @@ const speedText = (bps) => {
  * 数值与走势线仍然是主指标的。温度**不**再叠一条走势线——绘图区只有 74×13 的可用墨区，
  * 两条线叠在一起谁也读不出来；而温度在游戏场景里是「有没有过热」的阈值判断，
  * 一个数字 + 档位颜色（≥70 转黄、≥85 转红）就够，趋势交给主指标那张图。
+ *
+ * `peerShown`：上行与下行两列同时在场。这两列的副信息本来是「反方向速率」，
+ * 只开其中一列时它补上另一个数、省得为看一眼再开一列；两列都在时，对方的数值已经
+ * 是旁边那一列的大字了，副信息再写一遍就是同一组数字在屏幕上出现两次，所以这时不写。
  */
-function perfColumn(key, s, admin, showTemp) {
+function perfColumn(key, s, admin, showTemp, peerShown) {
   const def = PERF_METRICS.find((m) => m.key === key);
   const pct = (n) => (Number.isFinite(n) ? `${Math.round(n)}%` : '');
   const v = s?.[key];
@@ -217,7 +221,7 @@ function perfColumn(key, s, admin, showTemp) {
       return {
         na, cap: rate.v ? `${rate.v}${rate.u}` : '',
         value: na ? 'N/A' : speed(v).v, unit: na ? '' : speed(v).u,
-        sub: Number.isFinite(other) ? [`${label} ${speedText(other)}`] : [],
+        sub: !peerShown && Number.isFinite(other) ? [`${label} ${speedText(other)}`] : [],
         fixedMax: 0, temp: tempText, heat
       };
     }
@@ -831,6 +835,8 @@ export const REGISTRY = {
       const row = body.querySelector('.pf-row');
       let built = null;
       let cols = [];
+      // 上、下行是否同时在列里：同时在场时两列不再互相写对方的速率
+      let peer = false;
 
       /** 时间列自己不产生数据，只按分钟走；和时钟一样受「显示秒」开关控制。
        *  它没有副信息行：星期挪到绘图区右下角，空出来的高度让时间整体往下落。 */
@@ -913,7 +919,7 @@ export const REGISTRY = {
       };
 
       const paintMetric = (col) => {
-        const d = perfColumn(col.key, last, admin, col.temp);
+        const d = perfColumn(col.key, last, admin, col.temp, peer);
         col.fixedMax = d.fixedMax;
         col.el.classList.toggle('na', d.na);
         col.el.classList.toggle('heat-warm', d.heat === 'warm');
@@ -960,6 +966,7 @@ export const REGISTRY = {
         }));
         // 色谱的色带跟着列走：删掉一列，色相的中线位置也跟着重新摊开
         row.style.setProperty('--pf-wash', perfWash(cols.map((c) => c.hue)));
+        peer = keys.includes('up') && keys.includes('down');
       };
 
       build();
