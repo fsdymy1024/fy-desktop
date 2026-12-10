@@ -749,6 +749,21 @@ body[data-glass="1"] .surface::before {
   color: #d9722f;
 }
 
+/* 色谱材质：一列一色，颜色本身就是分界，所以不画分隔线。
+   底色从列顶往下一路淡出，色相与圆点 / 走势线同源，扫一眼就知道哪列是哪个指标。 */
+.card[data-material="spectrum"][data-kind="perf"] .pf-item {
+  border-left: 0;
+}
+
+.card[data-material="spectrum"][data-kind="perf"] .pf-item::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, var(--pf-hue, var(--accent)), transparent 78%);
+  opacity: .18;
+}
+
 /* --- 系统监视 --- */
 .sys-rows {
   display: flex;
