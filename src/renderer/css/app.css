@@ -271,7 +271,7 @@ body[data-glass="1"] .surface::before {
   cursor: grabbing;
 }
 
-/* perf 卡只有 42 高，拖拽条压到 8px，别盖住指标名 */
+/* perf 卡最上面就是指标名，拖拽条压到 8px，别盖住第一行字 */
 .card[data-kind="perf"] .card-drag {
   height: 8px;
 }
@@ -588,9 +588,9 @@ body[data-glass="1"] .surface::before {
   font-weight: 600;
 }
 
-/* --- 游戏性能：横排指标条 --- */
-/* 每个指标一列，列宽固定、格子铺满整卡；卡片高度按两行文字 + 一点上下留白，
-   所以这里把卡片内边距去掉，上下留白交给 .pf-item 自己控制。 */
+/* --- 游戏性能：横排指标栏 --- */
+/* 一列四层：点 + 名 + 量程 / 大字数值 / 副信息 / 走势线。
+   卡片内边距归零，78px 高全靠列自己排，多一层 padding 就塞不下。 */
 .card[data-kind="perf"] > .body {
   padding: 0;
 }
@@ -605,72 +605,141 @@ body[data-glass="1"] .surface::before {
 }
 
 .pf-item {
+  position: relative;
   flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  /* 上下只留 3px，文字几乎贴着卡片边 */
-  gap: 2px;
-  padding: 3px 5px;
+  /* 上留白让开 8px 的拖拽条，底边留给走势线 */
+  padding: 9px 8px 5px;
+  overflow: hidden;
   /* 相邻格子共用一条分隔线：只画左边框，格子之间不留缝 */
-  border-left: 1px solid rgba(120, 90, 70, .16);
+  border-left: 1px solid rgba(120, 90, 70, .14);
 }
 
 .pf-item:first-child {
   border-left: 0;
 }
 
-.pf-n {
+/* 占用率底色：压在数值行身后，从左侧铺满当前百分比，读的是「用了多少」而不是数字。
+   用 hue 本身 + 低透明度，暮色材质下也不会刺眼。 */
+.pf-fill {
+  position: absolute;
+  left: 0;
+  top: 21px;
+  height: 24px;
+  width: 0;
+  border-radius: 0 3px 3px 0;
+  pointer-events: none;
+  opacity: .16;
+  background: linear-gradient(90deg, var(--pf-hue, var(--accent)), transparent);
+}
+
+.pf-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
   font-size: 9px;
   line-height: 1;
   color: var(--ink3);
+}
+
+.pf-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--pf-hue, var(--accent));
+}
+
+.pf-n {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
   white-space: nowrap;
-  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+.pf-cap {
+  flex: none;
+  font-style: normal;
+  font-size: 8px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-time {
+  --pf-hue: var(--accent);
+}
+
+.pf-v {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  margin-top: 6px;
+  min-width: 0;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.pf-v b {
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pf-v small {
+  font-size: 8.5px;
+  font-weight: 500;
+  color: var(--ink2);
+}
+
+.pf-sub {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  margin-top: 3px;
+  min-width: 0;
+  font-size: 8.5px;
+  line-height: 1.1;
+  color: var(--ink3);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.pf-sub span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.pf-v {
-  display: flex;
-  align-items: baseline;
-  gap: 1px;
-  font-size: 15px;
-  font-weight: 650;
-  line-height: 1;
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.pf-v small {
-  font-size: 7.5px;
-  font-weight: 400;
-  color: var(--ink3);
+/* 走势线贴底：副信息紧随数值，剩余高度全给曲线 */
+.pf-spark {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 13px;
+  margin-top: auto;
+  overflow: visible;
 }
 
 .pf-item.na {
-  opacity: .55;
+  opacity: .6;
 }
 
-.pf-item.na .pf-v {
-  font-size: 11px;
+.pf-item.na .pf-v b {
+  font-size: 12px;
+  font-weight: 500;
   color: var(--ink3);
 }
 
-.pf-item.fps {
-  background: rgba(226, 98, 44, .12);
-}
-
-.pf-item.fps .pf-v {
-  color: #f0a267;
-}
-
-.pf-empty {
-  margin: auto;
-  font-size: 10px;
-  color: var(--ink3);
+/* 游戏模式的 FPS 列单独高亮：一屏里最该先看到的就是它 */
+.pf-item[data-key="fps"] .pf-v b {
+  color: #d9722f;
 }
 
 /* --- 系统监视 --- */

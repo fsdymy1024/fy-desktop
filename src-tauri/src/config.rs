@@ -43,14 +43,15 @@ pub fn sizes_for(kind: &str) -> &'static [&'static str] {
 }
 
 /// 性能卡片：每个指标一列，列宽 = PERF_CELL，卡片宽 = 所有列宽之和；
-/// 高度不跟列宽挂钩，按「两行文字 + 一点上下留白」算，贴着内容走。
+/// 最左侧还有一列固定时间（不可增删），所以列数是「指标数 + 1」。
 /// 与前端 widgets.js 的 perfDims() 是同一套数，normalize 用它重算 w/h。
-pub const PERF_CELL: f64 = 54.0;
-/// 6px 上留白 + 指标名(≈10px) + 2px 间隙 + 数值(15px) + 6px 下留白 ≈ 39，取 42 吸附网格
-pub const PERF_ROW_H: f64 = 42.0;
+pub const PERF_CELL: f64 = 90.0;
+/// 一列要放下「指标名 / 大数值 / 副信息 / 走势线」四行，78 是 6 的整数倍。
+pub const PERF_ROW_H: f64 = 78.0;
 pub fn perf_dims(count: usize) -> (f64, f64) {
-    let n = count.min(12).max(1) as f64;
-    (n * PERF_CELL, PERF_ROW_H)
+    let n = count.min(12) as f64;
+    // 时间列永远在，哪怕一个指标都没选
+    ((n + 1.0) * PERF_CELL, PERF_ROW_H)
 }
 
 pub fn default_size(kind: &str) -> &'static str {
@@ -628,7 +629,8 @@ mod tests {
         normalize(&mut c, 1920.0, 1080.0);
         let w = c.widgets.last().unwrap();
         assert_eq!((w.w, w.h), perf_dims(3));
-        assert!(w.w < 210.0, "3 个指标不该占满中号卡的宽度");
+        assert_eq!(w.w, 4.0 * PERF_CELL, "3 个指标 + 一列固定时间 = 4 列");
+        assert_eq!(w.h, PERF_ROW_H, "高度贴着四行内容走，不随指标数变");
     }
 
     #[test]

@@ -1813,6 +1813,17 @@ body[data-mat="spectrum"] .dlg {
   color: #f0a267;
 }
 
+/* 时间列：桌面组件的固定列，不参与点选，用主题色做个区分 */
+.pp-item.pp-fixed {
+  min-width: 58px;
+  border-color: rgba(226, 98, 44, .34);
+  background: rgba(226, 98, 44, .08);
+}
+
+.pp-item.pp-fixed .pp-name {
+  color: #c9764a;
+}
+
 .pp-empty {
   margin: auto;
   font-size: 10px;

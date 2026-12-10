@@ -1,8 +1,8 @@
 // 尺寸/网格常量两端一致性校验。
 //
 // 同一套设计尺寸在两处各写一份：
-//   Rust   src-tauri/src/config.rs   GRID / S / MW
-//   JS     src/renderer/js/widgets.js S / GAP / MW
+//   Rust   src-tauri/src/config.rs   GRID / S / MW / PERF_CELL / PERF_ROW_H
+//   JS     src/renderer/js/widgets.js S / GAP / MW / PERF_CELL / PERF_ROW_H
 // 改档位时很容易只改一边，表现是「后端按 210 排、前端按 216 裁」这种错位。
 // 这里直接读源码里的常量做断言，接进 CI 当门禁（和 check-version 同一条思路）。
 import { readFileSync } from 'node:fs';
@@ -42,7 +42,10 @@ const jsMW = expr(js, 'MW', jsEnv);
 
 const checks = [
   ['S（小号边长）', rsEnv.S, jsEnv.S],
-  ['GRID / GAP（网格 = 最小缝隙）', rsEnv.GRID, jsEnv.GAP]
+  ['GRID / GAP（网格 = 最小缝隙）', rsEnv.GRID, jsEnv.GAP],
+  // 性能卡：列宽决定「后端排多宽、前端画多宽」，高决定热区，两边必须同一套数
+  ['PERF_CELL（性能卡列宽）', expr(rs, 'PERF_CELL', rsEnv), expr(js, 'PERF_CELL', jsEnv)],
+  ['PERF_ROW_H（性能卡列高）', expr(rs, 'PERF_ROW_H', rsEnv), expr(js, 'PERF_ROW_H', jsEnv)]
 ];
 
 let bad = 0;

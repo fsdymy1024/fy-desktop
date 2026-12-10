@@ -12,6 +12,7 @@
 
 import { invoke, invokeRetry, listen } from './bridge.js';
 import { REGISTRY, ORDER, SIZE_LABEL, dimsOf, launcherSvg, PERF_METRICS } from './widgets.js';
+import { pad2 } from './util.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -883,11 +884,16 @@ function renderPerfPreview(values) {
   const order = perfPickOrder().filter((k) => k !== 'fps' || H.perf.mode === 'game');
   const cnt = $('#perf-picked-count');
   if (cnt) cnt.textContent = order.length ? `${order.length} 项` : '未选择';
+  // 时间列固定在组件最左侧，不参与点选，所以预览里也永远先画它
+  const now = new Date();
+  const clock = `<span class="pp-item pp-fixed" title="最左侧的时间列固定显示，不可增删">
+      <span class="pp-name">时间</span><span class="pp-val">${pad2(now.getHours())}:${pad2(now.getMinutes())}</span>
+    </span>`;
   if (!order.length) {
-    box.innerHTML = '<span class="pp-empty">点击下方「实时指标」卡片添加</span>';
+    box.innerHTML = `${clock}<span class="pp-empty">点击下方「实时指标」卡片添加</span>`;
     return;
   }
-  box.innerHTML = order.map((key) => {
+  box.innerHTML = clock + order.map((key) => {
     const { m, na, text } = perfValue(key, values);
     const unit = na || !m.unit ? '' : `<small>${m.unit}</small>`;
     const fps = key === 'fps' ? ' fps' : '';

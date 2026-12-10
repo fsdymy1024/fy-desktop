@@ -52,15 +52,16 @@ export const SIZE_DIMS = {
 export const SIZE_LABEL = { s: '小', m: '中', l: '大' };
 export const dimsOf = (size) => SIZE_DIMS[size] || SIZE_DIMS.m;
 
-/** perf 卡片：每个指标一列，列宽 = PERF_CELL，卡片宽 = 所有列宽之和；
- *  高度不跟列宽挂钩，按「两行文字 + 一点上下留白」算，贴着内容走。
+/** perf 卡片：每列宽度固定 = PERF_CELL，卡片宽 = 列宽之和。
+ *  最左侧永远有一列时间（不可增删），所以列数 = 指标数 + 1。
  *  和 config.rs 的 perf_dims() 是同一套数。 */
-export const PERF_CELL = 54;
-/** 卡片高度：6px 上留白 + 指标名(≈10px) + 2px 间隙 + 数值(15px) + 6px 下留白 ≈ 39，取 42 吸附网格 */
-export const PERF_ROW_H = 42;
+export const PERF_CELL = 90;
+/** 一列里要放「指标名 / 大数值 / 副信息 / 走势线」四行，78 是吸附网格（6）的整数倍 */
+export const PERF_ROW_H = 78;
 export function perfDims(count) {
-  const n = Math.max(1, Math.min(12, count || 1));
-  return [n * PERF_CELL, PERF_ROW_H];
+  const n = Math.max(0, Math.min(12, count || 0));
+  // 时间列永远在，哪怕一个指标都没选
+  return [(n + 1) * PERF_CELL, PERF_ROW_H];
 }
 
 /* ---------------- 游戏性能：共享指标定义 ---------------- */
@@ -81,20 +82,101 @@ export const PERF_METRICS = [
   { key: 'fps',      name: 'FPS',       unit: '',     desc: 'ETW · 仅游戏模式', need: 'game' }
 ];
 
-/** 从后端 metrics 载荷取一个指标的展示值。后端还没有的（温度 / GPU / FPS）为 N/A。 */
-export function perfMetricValue(key, s, admin = false) {
+/** 每列一个强调色：小圆点与走势线同色，扫一眼就知道在看哪个指标。
+ *  温度类跟着自己那一列走，不在表里出现的（fps）落到主题橙。 */
+const PERF_HUE = {
+  cpu: '#2fb8e6', cpuTemp: '#2fb8e6',
+  mem: '#9b8cf5', memTemp: '#9b8cf5',
+  disk: '#e3ae3c', diskTemp: '#e3ae3c',
+  down: '#3fbe86', up: '#3fbe86',
+  gpu: '#ee6f9b', gpuTemp: '#ee6f9b',
+  fps: '#e2622c'
+};
+
+const gbOf = (bytes) => (Number.isFinite(bytes) && bytes > 0 ? bytes / 1073741824 : 0);
+/** GB 文本：上了 100G 就不要小数位，否则一列里塞不下 */
+const gbText = (bytes) => {
+  const g = gbOf(bytes);
+  return g >= 100 ? String(Math.round(g)) : g.toFixed(1);
+};
+const ghzText = (mhz) => {
+  if (!Number.isFinite(mhz) || mhz <= 0) return '';
+  return mhz >= 1000 ? `${(mhz / 1000).toFixed(2)} GHz` : `${Math.round(mhz)} MHz`;
+};
+const speedText = (bps) => {
+  const d = speed(bps);
+  return `${d.v} ${d.u}`;
+};
+
+/**
+ * 一列要显示的东西：右上角量程、大字数值、下面一行副信息。
+ * 温度 / GPU 这类要管理员权限的指标，没授权就整列 N/A，不拿载荷里的值兜底。
+ */
+function perfColumn(key, s, admin) {
   const def = PERF_METRICS.find((m) => m.key === key);
-  // 权限指标（温度 / GPU）：没开权限就是 N/A，不拿载荷里的值兜底
-  if (def?.need === true && !admin) return { na: true, text: 'N/A', unit: '', num: 0 };
+  const pct = (n) => (Number.isFinite(n) ? `${Math.round(n)}%` : '');
+  const temp = (t) => (Number.isFinite(t) ? `${Math.round(t)} °C` : '');
   const v = s?.[key];
-  if (!Number.isFinite(v)) return { na: true, text: 'N/A', unit: '', num: 0 };
-  if (key === 'down' || key === 'up') {
-    const d = speed(v);
-    return { na: false, text: d.v, unit: d.u, num: v };
+  const num = Number.isFinite(v) ? v : null;
+  const deny = def?.need === true && !admin;
+  const na = deny || num === null;
+
+  switch (key) {
+    case 'cpu':
+      return { na, cap: '100%', value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '%',
+        sub: [ghzText(s?.cpuFreq), temp(s?.cpuTemp)].filter(Boolean), fixedMax: 100 };
+    case 'mem': {
+      const used = gbOf(s?.memUsed);
+      const total = gbOf(s?.memTotal);
+      return {
+        na, cap: total ? `${gbText(s.memTotal)} GB` : '100%',
+        // 有总量就写「23.7 GB」，只剩百分比时退回百分数
+        value: na ? 'N/A' : used ? gbText(s.memUsed) : String(Math.round(v)),
+        unit: na ? '' : used ? 'GB' : '%',
+        sub: [pct(v)].filter(Boolean),
+        fill: na ? 0 : Math.max(0, Math.min(100, v)),
+        fixedMax: 100
+      };
+    }
+    case 'disk':
+      return {
+        na, cap: gbOf(s?.diskTotal) ? `${gbText(s.diskTotal)} GB` : '100%',
+        value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '%',
+        sub: gbOf(s?.diskFree) ? [`剩余 ${gbText(s.diskFree)} GB`] : [],
+        fill: na ? 0 : Math.max(0, Math.min(100, v)),
+        fixedMax: 100
+      };
+    case 'gpu':
+      return { na, cap: '100%', value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '%',
+        sub: [temp(s?.gpuTemp)].filter(Boolean), fixedMax: 100 };
+    // 独立温度列：右上角顺带显示同一部件的占用率，副信息只留一个来源说明
+    case 'cpuTemp':
+      return { na, cap: pct(s?.cpu), value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '°C', sub: [], fixedMax: 110 };
+    case 'gpuTemp':
+      return { na, cap: pct(s?.gpu), value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '°C', sub: [], fixedMax: 110 };
+    case 'diskTemp':
+      return { na, cap: pct(s?.disk), value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '°C', sub: [], fixedMax: 110 };
+    case 'memTemp':
+      // 普通内存条没有温度传感器，这一列天生没有数据
+      return { na: true, cap: '', value: 'N/A', unit: '', sub: [], fixedMax: 0 };
+    case 'down':
+    case 'up': {
+      const other = key === 'down' ? s?.up : s?.down;
+      const label = key === 'down' ? '发' : '收';
+      const rate = linkRate(s?.link_speed);
+      return {
+        na, cap: rate.v ? `${rate.v}${rate.u}` : '',
+        value: na ? 'N/A' : speed(v).v, unit: na ? '' : speed(v).u,
+        sub: Number.isFinite(other) ? [`${label} ${speedText(other)}`] : [],
+        fixedMax: 0
+      };
+    }
+    case 'fps':
+      // FPS 没有量程上限，走势线自己缩放
+      return { na, cap: '', value: na ? 'N/A' : String(Math.round(v)), unit: '', sub: [], fixedMax: 0 };
+    default:
+      return { na, cap: '', value: na ? 'N/A' : String(Math.round(v ?? 0)), unit: '', sub: [], fixedMax: 0 };
   }
-  if (key === 'fps') return { na: false, text: String(Math.round(v)), unit: '', num: v };
-  if (key.endsWith('Temp')) return { na: false, text: String(Math.round(v)), unit: '°C', num: v };
-  return { na: false, text: String(Math.round(v)), unit: '%', num: v };
 }
 
 /**
@@ -677,47 +759,151 @@ export const REGISTRY = {
   perf: {
     kind: 'perf',
     name: '游戏性能',
-    desc: '横排显示所选指标；在游戏性能页点选可增删',
+    desc: '横排显示所选指标，最左侧固定时间；在游戏性能页点选可增删',
     sizes: ['m'],
     def: 'm',
-    preview: () => `<b>横排</b><span>CPU · 内存 · FPS…</span>`,
+    preview: () => `<b>横排</b><span>时间 · CPU · 内存…</span>`,
     mount(body, ctx) {
       // 指标列表存在组件自己的配置里（w.metrics），控制中心改完直接推给这个实例
       let keys = (ctx?.metrics?.() || []).slice();
       let last = null;
       let admin = !!ctx?.perfAdmin?.();
+      // 走势线：网络直接用后端给的历史，其余指标自己攒最近 24 次
+      const series = new Map();
+      const HIST = 24;
+
       body.innerHTML = `<div class="pf-row"></div>`;
       const row = body.querySelector('.pf-row');
+      let built = null;
+      let cols = [];
+
+      /** 时间列自己不产生数据，只按分钟走；和时钟一样受「显示秒」开关控制 */
+      const TIME_HTML = `<div class="pf-item pf-time" data-key="time">
+          <div class="pf-head"><i class="pf-dot"></i><span class="pf-n">时间</span><em class="pf-cap"></em></div>
+          <div class="pf-v"></div>
+          <div class="pf-sub"><span></span></div>
+        </div>`;
+
+      const itemHtml = (key) => {
+        if (key === 'time') return TIME_HTML;
+        const m = PERF_METRICS.find((x) => x.key === key);
+        return `<div class="pf-item" data-key="${esc(key)}" style="--pf-hue:${PERF_HUE[key] || '#8a8a8a'}">
+          <i class="pf-fill"></i>
+          <div class="pf-head"><i class="pf-dot"></i><span class="pf-n">${esc(m?.name || key)}</span><em class="pf-cap"></em></div>
+          <div class="pf-v"></div>
+          <div class="pf-sub"><span></span><span></span></div>
+          <svg class="pf-spark" preserveAspectRatio="none"></svg>
+        </div>`;
+      };
+
+      const drawSpark = (col) => {
+        const svg = col.refs.spark;
+        if (!svg) return;
+        const vals = series.get(col.key) || [];
+        const w = svg.clientWidth || 76;
+        const h = svg.clientHeight || 13;
+        const { line, area } = spark(vals, w, h, 1.5, col.fixedMax || 0);
+        svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+        if (!line) {
+          svg.innerHTML = '';
+          return;
+        }
+        const gid = `pf-g-${col.key}`;
+        svg.innerHTML = `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="${col.hue}" stop-opacity=".26"/>
+            <stop offset="1" stop-color="${col.hue}" stop-opacity="0"/>
+          </linearGradient></defs>
+          <path d="${area}" fill="url(#${gid})"/>
+          <path d="${line}" fill="none" stroke="${col.hue}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>`;
+      };
+
+      const paintTime = () => {
+        const col = cols.find((c) => c.key === 'time');
+        if (!col) return;
+        const d = new Date();
+        col.refs.cap.textContent = `${d.getMonth() + 1}/${d.getDate()}`;
+        col.refs.value.innerHTML = `<b>${pad2(d.getHours())}:${pad2(d.getMinutes())}</b>${secSpan(d.getSeconds())}`;
+        col.refs.sub[0].textContent = `周${WEEK[d.getDay()]}`;
+      };
+
+      const paintMetric = (col) => {
+        const d = perfColumn(col.key, last, admin);
+        col.fixedMax = d.fixedMax;
+        col.el.classList.toggle('na', d.na);
+        col.refs.cap.textContent = d.cap || '';
+        col.refs.value.innerHTML = `<b>${esc(d.value)}</b>${d.unit ? `<small>${esc(d.unit)}</small>` : ''}`;
+        col.refs.sub.forEach((el, i) => {
+          el.textContent = d.sub[i] || '';
+        });
+        if (col.refs.fill) col.refs.fill.style.width = `${d.fill || 0}%`;
+        drawSpark(col);
+      };
 
       const paint = () => {
-        row.innerHTML = keys.length
-          ? keys
-              .map((key) => {
-                const m = PERF_METRICS.find((x) => x.key === key);
-                const v = perfMetricValue(key, last, admin);
-                return `<div class="pf-item${v.na ? ' na' : ''}${key === 'fps' ? ' fps' : ''}" data-key="${key}">
-                  <span class="pf-n">${m?.name || key}</span>
-                  <span class="pf-v">${v.text}${v.unit && !v.na ? `<small>${v.unit}</small>` : ''}</span>
-                </div>`;
-              })
-              .join('')
-          : `<div class="pf-empty">在「游戏性能」页点选指标</div>`;
+        for (const col of cols) {
+          if (col.key === 'time') paintTime();
+          else paintMetric(col);
+        }
       };
+
+      const build = () => {
+        const sig = keys.join(',');
+        if (sig === built) return;
+        built = sig;
+        row.innerHTML = itemHtml('time') + keys.map(itemHtml).join('');
+        cols = [...row.querySelectorAll('.pf-item')].map((el) => ({
+          el,
+          key: el.dataset.key,
+          hue: PERF_HUE[el.dataset.key] || '#8a8a8a',
+          fixedMax: 0,
+          refs: {
+            cap: el.querySelector('.pf-cap'),
+            value: el.querySelector('.pf-v'),
+            sub: [...el.querySelectorAll('.pf-sub span')],
+            fill: el.querySelector('.pf-fill'),
+            spark: el.querySelector('.pf-spark')
+          }
+        }));
+      };
+
+      build();
       paint();
+      // 秒不能靠 metrics 心跳（1s 也可能断），自己走一个定时器更稳
+      const timer = setInterval(paintTime, 1000);
 
       return {
         metrics(s) {
           last = s || null;
+          if (s) {
+            for (const key of keys) {
+              if (key === 'down' || key === 'up') {
+                const h = s[`${key}_history`];
+                if (Array.isArray(h)) series.set(key, h.slice());
+              } else if (Number.isFinite(s[key])) {
+                const arr = series.get(key) || [];
+                arr.push(s[key]);
+                if (arr.length > HIST) arr.shift();
+                series.set(key, arr);
+              }
+            }
+          }
+          build();
           paint();
         },
         setMetrics(list) {
           keys = Array.isArray(list) ? list.slice() : [];
+          build();
           paint();
         },
         setAdmin(on) {
           admin = !!on;
           paint();
-        }
+        },
+        tick: paintTime,
+        onSizeChange() {
+          for (const col of cols) drawSpark(col);
+        },
+        destroy: () => clearInterval(timer)
       };
     }
   }
