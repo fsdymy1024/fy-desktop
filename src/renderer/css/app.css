@@ -662,6 +662,32 @@ body[data-glass="1"] .surface::before {
   font-variant-numeric: tabular-nums;
 }
 
+/* 温度：标题行右端，和量程共用同一个角落——温度开着时量程让位（见 paintMetric）。
+   两样都塞进去的话名字会被挤成省略号，一列只有这一个位置。
+   档位只换字色、不加底色——半高卡里再多一块色块就花了。 */
+.pf-temp {
+  flex: none;
+  font-style: normal;
+  font-size: 8px;
+  color: var(--ink2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 温度关着时量程在场、温度元素是空的；反过来温度开着时量程被清空。
+   空的元素不占位，也不留下一个多余的 gap。 */
+.pf-cap:empty,
+.pf-temp:empty {
+  display: none;
+}
+
+.pf-item.heat-warm .pf-temp {
+  color: #e0a03c;
+}
+
+.pf-item.heat-hot .pf-temp {
+  color: #e2622c;
+}
+
 .pf-time {
   --pf-hue: var(--accent);
 }

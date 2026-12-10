@@ -67,30 +67,31 @@ export function perfDims(count) {
 
 /* ---------------- 游戏性能：共享指标定义 ---------------- */
 
-/** 控制中心与桌面组件共用同一张表，避免名字 / 单位两边漂移。
- *  need: true = 要管理员权限；'game' = 只在游戏模式出现。 */
+/**
+ * 控制中心与桌面组件共用同一张表，避免名字 / 单位两边漂移。
+ * need: true = 要管理员权限；'game' = 只在游戏模式出现。
+ *
+ * 温度不是独立指标：它是主指标的一个开关（`temp: true` 的列才能开），
+ * 选中「CPU」之后才谈得上「CPU 温度」，所以表里不再有 cpuTemp / diskTemp 这些键。
+ * 普通内存条没有温度传感器，内存这一项天生没有 `temp`。
+ */
 export const PERF_METRICS = [
-  { key: 'cpu',      name: 'CPU',       unit: '%',    desc: '使用率',          need: false },
-  { key: 'cpuTemp',  name: 'CPU 温度',  unit: '°C',   desc: 'WMI / 驱动',      need: true  },
-  { key: 'mem',      name: '内存',      unit: '%',    desc: '使用率',          need: false },
-  { key: 'memTemp',  name: '内存温度',  unit: '°C',   desc: '普通内存无传感器', need: true  },
-  { key: 'disk',     name: '硬盘',      unit: '%',    desc: '容量占用',        need: false },
-  { key: 'diskTemp', name: '硬盘温度',  unit: '°C',   desc: 'SMART',           need: true  },
-  { key: 'gpu',      name: '显卡',      unit: '%',    desc: 'GPU 使用率',      need: true  },
-  { key: 'gpuTemp',  name: '显卡温度',  unit: '°C',   desc: 'NVML / ADL',      need: true  },
-  { key: 'up',       name: '上行',      unit: 'MB/s', desc: '发送速率',        need: false },
-  { key: 'down',     name: '下行',      unit: 'MB/s', desc: '接收速率',        need: false },
-  { key: 'fps',      name: 'FPS',       unit: '',     desc: 'ETW · 仅游戏模式', need: 'game' }
+  { key: 'cpu',  name: 'CPU',  unit: '%',    desc: '使用率',        need: false,  temp: true },
+  { key: 'mem',  name: '内存', unit: '%',    desc: '使用率',        need: false },
+  { key: 'disk', name: '硬盘', unit: '%',    desc: '容量占用',      need: false,  temp: true },
+  { key: 'gpu',  name: '显卡', unit: '%',    desc: 'GPU 使用率',    need: true,   temp: true },
+  { key: 'up',   name: '上行', unit: 'MB/s', desc: '发送速率',      need: false },
+  { key: 'down', name: '下行', unit: 'MB/s', desc: '接收速率',      need: false },
+  { key: 'fps',  name: 'FPS',  unit: '',     desc: 'ETW · 仅游戏模式', need: 'game' }
 ];
 
-/** 每列一个强调色：小圆点与走势线同色，扫一眼就知道在看哪个指标。
- *  温度类跟着自己那一列走，不在表里出现的（fps）落到主题橙。 */
+/** 每列一个强调色：小圆点与走势线同色，扫一眼就知道在看哪个指标。 */
 const PERF_HUE = {
-  cpu: '#2fb8e6', cpuTemp: '#2fb8e6',
-  mem: '#9b8cf5', memTemp: '#9b8cf5',
-  disk: '#e3ae3c', diskTemp: '#e3ae3c',
+  cpu: '#2fb8e6',
+  mem: '#9b8cf5',
+  disk: '#e3ae3c',
   down: '#3fbe86', up: '#3fbe86',
-  gpu: '#ee6f9b', gpuTemp: '#ee6f9b',
+  gpu: '#ee6f9b',
   fps: '#e2622c'
 };
 
@@ -110,22 +111,32 @@ const speedText = (bps) => {
 };
 
 /**
- * 一列要显示的东西：右上角量程、大字数值、下面一行副信息。
+ * 一列要显示的东西：右上角量程（可选温度）、大字数值、下面一行副信息。
  * 温度 / GPU 这类要管理员权限的指标，没授权就整列 N/A，不拿载荷里的值兜底。
+ *
+ * 温度是主指标的附属信息，不是独立一列：`showTemp` 打开时标题行右端显示「49°」，
+ * 数值与走势线仍然是主指标的。温度**不**再叠一条走势线——绘图区只有 74×13 的可用墨区，
+ * 两条线叠在一起谁也读不出来；而温度在游戏场景里是「有没有过热」的阈值判断，
+ * 一个数字 + 档位颜色（≥70 转黄、≥85 转红）就够，趋势交给主指标那张图。
  */
-function perfColumn(key, s, admin) {
+function perfColumn(key, s, admin, showTemp) {
   const def = PERF_METRICS.find((m) => m.key === key);
   const pct = (n) => (Number.isFinite(n) ? `${Math.round(n)}%` : '');
-  const temp = (t) => (Number.isFinite(t) ? `${Math.round(t)} °C` : '');
   const v = s?.[key];
   const num = Number.isFinite(v) ? v : null;
   const deny = def?.need === true && !admin;
   const na = deny || num === null;
 
+  // 温度：只有能显示温度的主指标才查，值仍然受管理员权限约束（传感器走提权助手）
+  const tempKey = showTemp && def?.temp ? `${key}Temp` : '';
+  const tv = tempKey && admin ? s?.[tempKey] : null;
+  const tempText = tempKey ? (Number.isFinite(tv) ? `${Math.round(tv)}°` : '—') : '';
+  const heat = Number.isFinite(tv) ? (tv >= 85 ? 'hot' : tv >= 70 ? 'warm' : '') : '';
+
   switch (key) {
     case 'cpu':
       return { na, cap: '100%', value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '%',
-        sub: [ghzText(s?.cpuFreq), temp(s?.cpuTemp)].filter(Boolean), fixedMax: 100 };
+        sub: [ghzText(s?.cpuFreq)].filter(Boolean), fixedMax: 100, temp: tempText, heat };
     case 'mem': {
       const used = gbOf(s?.memUsed);
       const total = gbOf(s?.memTotal);
@@ -135,7 +146,7 @@ function perfColumn(key, s, admin) {
         value: na ? 'N/A' : used ? gbText(s.memUsed) : String(Math.round(v)),
         unit: na ? '' : used ? 'GB' : '%',
         sub: [pct(v)].filter(Boolean),
-        fixedMax: 100
+        fixedMax: 100, temp: tempText, heat
       };
     }
     case 'disk':
@@ -143,21 +154,11 @@ function perfColumn(key, s, admin) {
         na, cap: gbOf(s?.diskTotal) ? `${gbText(s.diskTotal)} GB` : '100%',
         value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '%',
         sub: gbOf(s?.diskFree) ? [`剩余 ${gbText(s.diskFree)} GB`] : [],
-        fixedMax: 100
+        fixedMax: 100, temp: tempText, heat
       };
     case 'gpu':
       return { na, cap: '100%', value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '%',
-        sub: [temp(s?.gpuTemp)].filter(Boolean), fixedMax: 100 };
-    // 独立温度列：右上角顺带显示同一部件的占用率，副信息只留一个来源说明
-    case 'cpuTemp':
-      return { na, cap: pct(s?.cpu), value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '°C', sub: [], fixedMax: 110 };
-    case 'gpuTemp':
-      return { na, cap: pct(s?.gpu), value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '°C', sub: [], fixedMax: 110 };
-    case 'diskTemp':
-      return { na, cap: pct(s?.disk), value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '°C', sub: [], fixedMax: 110 };
-    case 'memTemp':
-      // 普通内存条没有温度传感器，这一列天生没有数据
-      return { na: true, cap: '', value: 'N/A', unit: '', sub: [], fixedMax: 0 };
+        sub: [], fixedMax: 100, temp: tempText, heat };
     case 'down':
     case 'up': {
       const other = key === 'down' ? s?.up : s?.down;
@@ -167,14 +168,14 @@ function perfColumn(key, s, admin) {
         na, cap: rate.v ? `${rate.v}${rate.u}` : '',
         value: na ? 'N/A' : speed(v).v, unit: na ? '' : speed(v).u,
         sub: Number.isFinite(other) ? [`${label} ${speedText(other)}`] : [],
-        fixedMax: 0
+        fixedMax: 0, temp: tempText, heat
       };
     }
     case 'fps':
       // FPS 没有量程上限，走势线自己缩放
-      return { na, cap: '', value: na ? 'N/A' : String(Math.round(v)), unit: '', sub: [], fixedMax: 0 };
+      return { na, cap: '', value: na ? 'N/A' : String(Math.round(v)), unit: '', sub: [], fixedMax: 0, temp: tempText, heat };
     default:
-      return { na, cap: '', value: na ? 'N/A' : String(Math.round(v ?? 0)), unit: '', sub: [], fixedMax: 0 };
+      return { na, cap: '', value: na ? 'N/A' : String(Math.round(v ?? 0)), unit: '', sub: [], fixedMax: 0, temp: tempText, heat };
   }
 }
 
@@ -763,8 +764,13 @@ export const REGISTRY = {
     def: 'm',
     preview: () => `<b>横排</b><span>时间 · CPU · 内存…</span>`,
     mount(body, ctx) {
-      // 指标列表存在组件自己的配置里（w.metrics），控制中心改完直接推给这个实例
-      let keys = (ctx?.metrics?.() || []).slice();
+      // 指标列表存在组件自己的配置里（w.metrics），控制中心改完直接推给这个实例。
+      // 温度开关是同一份配置上的第二个数组（w.perf_temps），只记「哪些列要看温度」。
+      // 两个数组都过一遍白名单：老配置里的 cpuTemp 这类键在这里被丢掉，不会画出空列。
+      const pickKeys = (list) => (Array.isArray(list) ? list.filter((k) => PERF_METRICS.some((m) => m.key === k)) : []);
+      const pickTemps = (list) => (Array.isArray(list) ? list.filter((k) => PERF_METRICS.some((m) => m.key === k && m.temp)) : []);
+      let keys = pickKeys(ctx?.metrics?.());
+      let tempKeys = pickTemps(ctx?.perfTemps?.());
       let last = null;
       let admin = !!ctx?.perfAdmin?.();
       // 走势线：网络直接用后端给的历史，其余指标自己攒最近 24 次
@@ -787,12 +793,14 @@ export const REGISTRY = {
           </div>
         </div>`;
 
-      /** 指标列只有两段：一行标题，下面是「走势线铺满、数值压在图上」的绘图区 */
+      /** 指标列只有两段：一行标题，下面是「走势线铺满、数值压在图上」的绘图区。
+       *  标题行右端只有一个位置：温度开着就放温度，关着放量程——
+       *  90 宽的列塞不下「名字 + 量程 + 温度」三样，硬塞会把名字挤成省略号。 */
       const itemHtml = (key) => {
         if (key === 'time') return TIME_HTML;
         const m = PERF_METRICS.find((x) => x.key === key);
         return `<div class="pf-item" data-key="${esc(key)}" style="--pf-hue:${PERF_HUE[key] || '#8a8a8a'}">
-          <div class="pf-head"><i class="pf-dot"></i><span class="pf-n">${esc(m?.name || key)}</span><em class="pf-cap"></em></div>
+          <div class="pf-head"><i class="pf-dot"></i><span class="pf-n">${esc(m?.name || key)}</span><em class="pf-cap"></em><em class="pf-temp"></em></div>
           <div class="pf-plot">
             <svg class="pf-spark" preserveAspectRatio="none"></svg>
             <div class="pf-data">
@@ -854,10 +862,14 @@ export const REGISTRY = {
       };
 
       const paintMetric = (col) => {
-        const d = perfColumn(col.key, last, admin);
+        const d = perfColumn(col.key, last, admin, col.temp);
         col.fixedMax = d.fixedMax;
         col.el.classList.toggle('na', d.na);
-        col.refs.cap.textContent = d.cap || '';
+        col.el.classList.toggle('heat-warm', d.heat === 'warm');
+        col.el.classList.toggle('heat-hot', d.heat === 'hot');
+        // 右上角一次只放一样：温度开着就让量程让位，两个都塞会把名字挤成省略号
+        col.refs.cap.textContent = d.temp ? '' : d.cap || '';
+        col.refs.temp.textContent = d.temp || '';
         col.refs.value.innerHTML = `<b>${esc(d.value)}</b>${d.unit ? `<small>${esc(d.unit)}</small>` : ''}`;
         col.refs.sub.forEach((el, i) => {
           el.textContent = d.sub[i] || '';
@@ -882,8 +894,11 @@ export const REGISTRY = {
           key: el.dataset.key,
           hue: PERF_HUE[el.dataset.key] || '#8a8a8a',
           fixedMax: 0,
+          // 温度开关跟着卡片配置走，重建列时从最新的一份重新算
+          temp: tempKeys.includes(el.dataset.key),
           refs: {
             cap: el.querySelector('.pf-cap'),
+            temp: el.querySelector('.pf-temp'),
             value: el.querySelector('.pf-v'),
             sub: [...el.querySelectorAll('.pf-sub span')],
             spark: el.querySelector('.pf-spark')
@@ -916,8 +931,15 @@ export const REGISTRY = {
           paint();
         },
         setMetrics(list) {
-          keys = Array.isArray(list) ? list.slice() : [];
+          keys = pickKeys(list);
+          // 主指标被移掉，它的温度开关也就没有落脚点了
+          tempKeys = tempKeys.filter((k) => keys.includes(k));
           build();
+          paint();
+        },
+        setTemps(list) {
+          tempKeys = pickTemps(list).filter((k) => keys.includes(k));
+          for (const col of cols) col.temp = tempKeys.includes(col.key);
           paint();
         },
         setAdmin(on) {

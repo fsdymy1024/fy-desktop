@@ -325,6 +325,8 @@ function buildCard(w) {
       // 系统入口：清单来自后端白名单，常用项来自配置；启动失败在这里统一 toast
       // 游戏性能组件：横排指标列表存在卡片自己的配置上，控件改完由 set-perf-metrics 推来
       metrics: () => (w.kind === 'perf' ? (w.metrics || []).slice() : []),
+      // 温度开关：只有 cpu / disk / gpu 这几列能开，存的是主指标的 key
+      perfTemps: () => (w.kind === 'perf' ? (w.perf_temps || []).slice() : []),
       perfAdmin: () => !!S.cfg.perf_admin,
       entries: () => S.launcherEntries,
       favorites: () => S.cfg.launcher_favorites || [],
@@ -691,6 +693,7 @@ function addWidget(kind, size, material, opts = {}) {
       old.w = cw;
       old.h = ch;
     }
+    if (Array.isArray(opts.temps)) old.perf_temps = opts.temps.slice();
     if (!opts.hidden) old.visible = true;
     renderWidgets();
     save();
@@ -725,6 +728,7 @@ function addWidget(kind, size, material, opts = {}) {
     visible: !opts.hidden
   };
   if (Array.isArray(opts.metrics)) widget.metrics = opts.metrics.slice();
+  if (Array.isArray(opts.temps)) widget.perf_temps = opts.temps.slice();
   S.cfg.widgets.push(widget);
   renderWidgets();
   save();
@@ -1374,6 +1378,7 @@ function handleHubAction(a) {
         id: a.id,
         anchor: a.anchor,
         metrics: a.metrics,
+        temps: a.temps,
         hidden: !!a.hidden
       });
       break;
@@ -1381,6 +1386,10 @@ function handleHubAction(a) {
       const w = S.cfg.widgets.find((x) => x.id === a.id && x.kind === 'perf');
       if (!w) break;
       w.metrics = Array.isArray(a.metrics) ? a.metrics.slice() : [];
+      // 温度开关跟着指标一起下发：主指标被移掉时，它的温度开关也就没意义了
+      w.perf_temps = Array.isArray(a.temps)
+        ? a.temps.filter((k) => w.metrics.includes(k))
+        : [];
       // 指标数变了，卡片宽度也要跟着变；顶边中间的锚点重新居中
       const [cw, ch] = perfDims(w.metrics.length);
       w.w = cw;
@@ -1395,6 +1404,7 @@ function handleHubAction(a) {
       if (m) {
         place(m.el, w);
         m.inst?.setMetrics?.(w.metrics);
+        m.inst?.setTemps?.(w.perf_temps);
       }
       save();
       break;

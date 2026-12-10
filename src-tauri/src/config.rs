@@ -55,6 +55,48 @@ pub fn perf_dims(count: usize) -> (f64, f64) {
     ((n + 1.0) * PERF_CELL, PERF_ROW_H)
 }
 
+/// 温度从前是独立指标（cpuTemp / diskTemp / gpuTemp / memTemp），现在并进主指标列：
+/// 老配置里的温度键拆成「主指标进 metrics + 该列的温度开关进 perf_temps」。
+/// 不拆的话升级后会多出一列认不出来的指标——前端白名单会把它丢掉，
+/// 但列数已经按旧 metrics 算过了，卡片宽度就会多一格。
+/// memTemp 直接丢：普通内存条没有温度传感器，这一项从来没有数据。
+fn normalize_perf_metrics(metrics: &mut Vec<String>, temps: &mut Vec<String>) {
+    let base_of = |k: &str| match k {
+        "cpuTemp" => Some("cpu"),
+        "diskTemp" => Some("disk"),
+        "gpuTemp" => Some("gpu"),
+        _ => None,
+    };
+    let mut kept: Vec<String> = Vec::with_capacity(metrics.len());
+    let mut next_temps: Vec<String> = Vec::new();
+    for k in metrics.drain(..) {
+        match base_of(&k) {
+            Some(base) => {
+                let b = base.to_string();
+                if !kept.contains(&b) {
+                    kept.push(b.clone());
+                }
+                if !next_temps.contains(&b) {
+                    next_temps.push(b);
+                }
+            }
+            None => {
+                if k != "memTemp" && !kept.contains(&k) {
+                    kept.push(k);
+                }
+            }
+        }
+    }
+    // 开关必须挂在真的选中的主指标上：指标被移掉，剩下的开关就没意义了
+    for t in temps.drain(..) {
+        if kept.contains(&t) && !next_temps.contains(&t) {
+            next_temps.push(t);
+        }
+    }
+    *metrics = kept;
+    *temps = next_temps;
+}
+
 pub fn default_size(kind: &str) -> &'static str {
     match kind {
         // 数字钟只有一串时间，给中号纯属浪费桌面
@@ -81,6 +123,11 @@ pub struct WidgetCfg {
     /// 老配置没有这个字段，serde default 保证升级后不丢。
     #[serde(default)]
     pub metrics: Vec<String>,
+    /// perf 组件里哪些列要显示温度（存的是主指标的 key：cpu / disk / gpu）。
+    /// 温度不是独立指标，只能挂在已选中的主指标上，所以它不占列、也不进 metrics。
+    /// 老配置里温度是独立 key（cpuTemp 等），normalize 会拆到这两个数组里。
+    #[serde(default)]
+    pub perf_temps: Vec<String>,
     /// 天气组件用的地区 id（见 `Config::weather_regions`）。
     /// 空或指向已删除的地区 = 跟随第一个地区。
     #[serde(default)]
@@ -289,6 +336,7 @@ fn widget(kind: &str, x: f64, y: f64) -> WidgetCfg {
         h,
         material: String::new(),
         metrics: Vec::new(),
+        perf_temps: Vec::new(),
         weather_region: String::new(),
         visible: true,
     }
@@ -532,6 +580,8 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
         }
         // perf 是动态尺寸：宽度跟指标数走，不能被 dims(size) 拉回中号固定宽
         let (cw, ch) = if w.kind == "perf" {
+            // 温度是主指标的开关，不是一列：先把老配置里的独立温度键拆掉再算列数
+            normalize_perf_metrics(&mut w.metrics, &mut w.perf_temps);
             perf_dims(w.metrics.len())
         } else {
             dims(&w.size)
@@ -624,6 +674,7 @@ mod tests {
             h: 102.0,
             material: String::new(),
             metrics: vec!["cpu".into(), "mem".into(), "fps".into()],
+            perf_temps: Vec::new(),
             weather_region: String::new(),
             visible: true,
         });
@@ -632,6 +683,44 @@ mod tests {
         assert_eq!((w.w, w.h), perf_dims(3));
         assert_eq!(w.w, 4.0 * PERF_CELL, "3 个指标 + 一列固定时间 = 4 列");
         assert_eq!(w.h, PERF_ROW_H, "高度贴着四行内容走，不随指标数变");
+    }
+
+    #[test]
+    fn legacy_temp_metrics_fold_into_their_parent() {
+        let mut c = sample();
+        c.widgets.push(WidgetCfg {
+            id: "perf-old".into(),
+            kind: "perf".into(),
+            x: 0.0,
+            y: 0.0,
+            size: "m".into(),
+            w: 0.0,
+            h: 0.0,
+            material: String::new(),
+            metrics: vec![
+                "cpuTemp".into(),
+                "cpu".into(),
+                "memTemp".into(),
+                "gpu".into(),
+            ],
+            perf_temps: Vec::new(),
+            weather_region: String::new(),
+            visible: true,
+        });
+        normalize(&mut c, 1920.0, 1080.0);
+        let w = c.widgets.last().unwrap();
+        // cpuTemp 不是独立一列：折成 CPU 列 + 该列的温度开关；memTemp 没有传感器，直接丢
+        assert_eq!(w.metrics, vec!["cpu".to_string(), "gpu".to_string()]);
+        assert_eq!(w.perf_temps, vec!["cpu".to_string()]);
+        assert_eq!(w.w, 3.0 * PERF_CELL, "两列指标 + 一列固定时间");
+    }
+
+    #[test]
+    fn temp_switch_without_its_metric_is_dropped() {
+        let mut metrics = vec!["cpu".to_string()];
+        let mut temps = vec!["cpu".to_string(), "disk".to_string()];
+        normalize_perf_metrics(&mut metrics, &mut temps);
+        assert_eq!(temps, vec!["cpu".to_string()], "主指标没选，温度开关跟着作废");
     }
 
     #[test]
@@ -648,6 +737,7 @@ mod tests {
             h: ph,
             material: String::new(),
             metrics: vec!["cpu".into(), "down".into()],
+            perf_temps: Vec::new(),
             weather_region: String::new(),
             visible: false,
         });
