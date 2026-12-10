@@ -1779,6 +1779,22 @@ body[data-mat="spectrum"] .dlg {
   white-space: nowrap;
 }
 
+/* 名字后面的温度读数：开关打开才出现，和桌面组件右上角显示的是同一个数 */
+.pp-item .pp-temp {
+  font-style: normal;
+  margin-left: 3px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-item .pp-temp.warm {
+  color: #e0a03c;
+}
+
+.pp-item .pp-temp.hot {
+  color: #e2622c;
+}
+
 .pp-item .pp-val {
   display: block;
   margin-top: 3px;
@@ -1973,10 +1989,80 @@ body[data-mat="spectrum"] .dlg {
 
 .pc-desc {
   display: block;
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 8px;
   color: var(--ink3);
-  margin-top: 2px;
   line-height: 1.2;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 卡片底部一行：来源说明 + 温度开关。温度是这个指标的附属开关，
+   不是另一个指标卡片，所以只占右下角一小块。 */
+.pc-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  min-height: 13px;
+}
+
+.pc-temp {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink3);
+  font: inherit;
+  font-size: 8px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+}
+
+.pc-temp i {
+  font-style: normal;
+  opacity: .75;
+}
+
+.pc-temp span {
+  font-variant-numeric: tabular-nums;
+}
+
+.pc-temp:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, .3);
+  color: var(--ink2);
+}
+
+/* 没选中主指标时开关是灰的：温度不能单独出现 */
+.pc-temp:disabled {
+  opacity: .35;
+  cursor: default;
+}
+
+.pc-temp.on {
+  border-color: rgba(226, 98, 44, .45);
+  background: rgba(226, 98, 44, .1);
+  color: var(--ink2);
+}
+
+.pc-temp.on i {
+  color: #f0a267;
+  opacity: 1;
+}
+
+.pc-temp.warm span {
+  color: #e0a03c;
+}
+
+.pc-temp.hot span {
+  color: #e2622c;
 }
 
 .perf-cell .dl-bar {

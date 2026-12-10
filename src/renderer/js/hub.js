@@ -137,8 +137,9 @@ const H = {
   viewData: null,
   update: null,
   dialog: null,
-  /// 游戏性能页：模式 / 授权状态 / 权限请求中 / 最近一次 metrics 快照 / 组件预览里选中的指标（点击顺序）
-  perf: { mode: 'desktop', admin: false, busy: false, metrics: null, picked: ['cpu', 'mem', 'down'] }
+  /// 游戏性能页：模式 / 授权状态 / 权限请求中 / 最近一次 metrics 快照 /
+  /// 组件预览里选中的指标（点击顺序）/ 开了温度开关的指标（主指标的 key）
+  perf: { mode: 'desktop', admin: false, busy: false, metrics: null, picked: ['cpu', 'mem', 'down'], temps: [] }
 };
 
 const appWindow = (() => {
@@ -163,6 +164,7 @@ async function boot() {
   // 桌面上已有性能组件时，预览沿用它的指标顺序；切换模式后 FPS 由 setPerfMode 补上
   const perfW = (H.cfg.widgets || []).find((w) => w.kind === 'perf');
   if (perfW && Array.isArray(perfW.metrics)) H.perf.picked = perfW.metrics.slice();
+  if (perfW && Array.isArray(perfW.perf_temps)) H.perf.temps = perfW.perf_temps.slice();
   H.perf.admin = !!H.cfg.perf_admin;
 
   restorePosition();
@@ -833,7 +835,6 @@ function perfValue(key, values) {
   const real = H.perf.metrics;
   // 权限指标必须同时满足「真的授权了」和「真的收到数」，缺一就 N/A。
   const na = (m.need === true && !H.perf.admin)
-    || key === 'memTemp'
     || !real
     || !Number.isFinite(real[key]);
   let num = 0;
@@ -849,6 +850,18 @@ function perfValue(key, values) {
   return { m, na, num, text, pct };
 }
 
+/** 某个主指标的温度读数：温度不是独立指标，所以不进 perfRead 的白名单，这里直接读载荷。
+ *  没授权、没传感器或没数据都返回「—」，和组件里数值右侧的显示保持一致。 */
+function perfTemp(key) {
+  const v = H.perf.metrics ? H.perf.metrics[`${key}Temp`] : null;
+  const na = !H.perf.admin || !Number.isFinite(v);
+  return {
+    na,
+    text: na ? '—' : `${Math.round(v)}°`,
+    heat: na ? '' : v >= 85 ? 'hot' : v >= 70 ? 'warm' : ''
+  };
+}
+
 /** 固定的展示顺序：PERF_METRICS 已经按产品要求排好，点击只决定选中与否。 */
 function perfPickOrder() {
   const picked = new Set(H.perf.picked);
@@ -856,7 +869,7 @@ function perfPickOrder() {
 }
 
 function perfCell(metric, values) {
-  const { key, name, unit, desc, need } = metric;
+  const { key, name, unit, desc, need, temp } = metric;
   if (need === 'game' && H.perf.mode !== 'game') return '';
   const { na, text, pct } = perfValue(key, values);
   const picked = H.perf.picked.includes(key);
@@ -867,6 +880,18 @@ function perfCell(metric, values) {
   const flag = need === true
     ? '<span class="pc-flag need">需权限</span>'
     : need === 'game' ? '<span class="pc-flag">游戏</span>' : '';
+  // 温度是这个指标的开关，不是另一个指标：没选中主指标时开关禁用，
+  // 点了也只切温度、不切换选中（见点击委托里的 .pc-temp 分支）。
+  const tempOn = picked && H.perf.temps.includes(key);
+  const t = temp ? perfTemp(key) : null;
+  const tempBtn = temp
+    ? `<button class="pc-temp${tempOn ? ' on' : ''}${t.heat ? ` ${t.heat}` : ''}"
+              type="button" role="switch" aria-checked="${tempOn}" data-perf-temp="${key}"
+              ${picked ? '' : 'disabled'} aria-label="${name}温度"
+              title="${picked ? `${tempOn ? '关闭' : '显示'}${name}温度` : `先选中${name}`}">
+         <i>℃</i><span>${tempOn ? t.text : ''}</span>
+       </button>`
+    : '';
   return `
     <div class="perf-cell${na ? ' na' : ''}${picked ? ' picked' : ''}"
          data-key="${key}" data-perf-pick="${key}" role="button" tabindex="0"
@@ -874,7 +899,7 @@ function perfCell(metric, values) {
       <div class="pc-top"><span class="pc-name">${name}</span>${orderBadge}${flag}</div>
       <div class="pc-val"><b>${text}</b>${na || !unit ? '' : `<span>${unit}</span>`}</div>
       <span class="dl-bar"><b style="width:${pct.toFixed(1)}%"></b></span>
-      <small class="pc-desc">${desc}</small>
+      <div class="pc-foot"><small class="pc-desc">${desc}</small>${tempBtn}</div>
     </div>`;
 }
 
@@ -897,8 +922,11 @@ function renderPerfPreview(values) {
     const { m, na, text } = perfValue(key, values);
     const unit = na || !m.unit ? '' : `<small>${m.unit}</small>`;
     const fps = key === 'fps' ? ' fps' : '';
-    return `<span class="pp-item${na ? ' na' : ''}${fps}" title="${m.name}">
-      <span class="pp-name">${m.name}</span><span class="pp-val">${text}${unit}</span>
+    // 温度开关开着才在名字后面带一个读数，预览和桌面组件的位置一一对应
+    const t = m.temp && H.perf.temps.includes(key) ? perfTemp(key) : null;
+    const tempTag = t ? `<em class="pp-temp${t.heat ? ` ${t.heat}` : ''}">${t.text}</em>` : '';
+    return `<span class="pp-item${na ? ' na' : ''}${fps}" title="${m.name}${t ? ` · 温度 ${t.text}` : ''}">
+      <span class="pp-name">${m.name}${tempTag}</span><span class="pp-val">${text}${unit}</span>
     </span>`;
   }).join('');
 }
@@ -957,24 +985,45 @@ function perfWidget() {
   return (H.cfg?.widgets || []).find((w) => w.kind === 'perf') || null;
 }
 
-/** 控制中心点选变动后，把指标推给配置里的性能卡片；
+/** 控制中心点选变动后，把指标（和温度开关）推给配置里的性能卡片；
  *  还没建过就先建一张隐藏的，让选择立刻落盘，换机/重启也不会回到默认。 */
 function syncPerfMetrics() {
   const metrics = perfWidgetMetrics();
+  // 温度只能挂在已经选中的主指标上，下发的永远是这两个数组的交集
+  const temps = H.perf.temps.filter((k) => metrics.includes(k));
   const w = perfWidget();
   if (!w) {
-    send({ type: 'add-widget', id: 'perf', kind: 'perf', size: 'm', anchor: 'top-center', metrics, hidden: true });
+    send({ type: 'add-widget', id: 'perf', kind: 'perf', size: 'm', anchor: 'top-center', metrics, temps, hidden: true });
     return;
   }
-  send({ type: 'set-perf-metrics', id: w.id, metrics });
+  send({ type: 'set-perf-metrics', id: w.id, metrics, temps });
 }
 
 function togglePerfPick(key) {
   if (!PERF_METRICS.some((m) => m.key === key)) return;
   if (key === 'fps' && H.perf.mode !== 'game') return;
   const i = H.perf.picked.indexOf(key);
-  if (i >= 0) H.perf.picked.splice(i, 1);
-  else H.perf.picked.push(key);
+  if (i >= 0) {
+    H.perf.picked.splice(i, 1);
+    // 主指标被移掉，它的温度开关也就没有落脚点了
+    const ti = H.perf.temps.indexOf(key);
+    if (ti >= 0) H.perf.temps.splice(ti, 1);
+  } else {
+    H.perf.picked.push(key);
+  }
+  renderPerf();
+  syncPerfMetrics();
+}
+
+/** 温度开关：只切「这一列要不要显示温度」，不改变指标本身的选中状态。
+ *  没选中主指标时开关是禁用的（温度不能单独出现在组件里）。 */
+function togglePerfTemp(key) {
+  const m = PERF_METRICS.find((x) => x.key === key);
+  if (!m?.temp) return;
+  if (!H.perf.picked.includes(key)) return toast(`先选中${m.name}，温度才有对应的列`);
+  const i = H.perf.temps.indexOf(key);
+  if (i >= 0) H.perf.temps.splice(i, 1);
+  else H.perf.temps.push(key);
   renderPerf();
   syncPerfMetrics();
 }
@@ -1002,7 +1051,8 @@ function togglePerfDesktop() {
   }
   const metrics = perfWidgetMetrics();
   if (!metrics.length) return toast('先在「实时指标」里选至少一个指标');
-  send({ type: 'add-widget', id: 'perf', kind: 'perf', size: 'm', anchor: 'top-center', metrics });
+  const temps = H.perf.temps.filter((k) => metrics.includes(k));
+  send({ type: 'add-widget', id: 'perf', kind: 'perf', size: 'm', anchor: 'top-center', metrics, temps });
   toast('已把性能组件添加到屏幕顶边中间');
 }
 
@@ -1067,6 +1117,9 @@ function bindEvents() {
     // 游戏性能：运行模式切换 / 实时指标选入组件预览
     const modeBtn = e.target.closest('[data-perf-mode]');
     if (modeBtn) return setPerfMode(modeBtn.dataset.perfMode);
+    // 温度开关挂在指标卡片里，但它不是「选中」：先拦它，别让卡片把点击吃掉
+    const tempBtn = e.target.closest('[data-perf-temp]');
+    if (tempBtn) return togglePerfTemp(tempBtn.dataset.perfTemp);
     const pickEl = e.target.closest('[data-perf-pick]');
     if (pickEl) return togglePerfPick(pickEl.dataset.perfPick);
 
@@ -1180,8 +1233,9 @@ function bindEvents() {
       e.preventDefault();
       toggleSwitch(sw.dataset.switch);
     }
+    // 焦点在温度开关上时，空格/回车交给按钮自己的 click，别再冒泡去切换选中
     const pick = e.target.closest?.('[data-perf-pick]');
-    if (pick && (e.key === ' ' || e.key === 'Enter')) {
+    if (pick && !e.target.closest?.('[data-perf-temp]') && (e.key === ' ' || e.key === 'Enter')) {
       e.preventDefault();
       togglePerfPick(pick.dataset.perfPick);
     }

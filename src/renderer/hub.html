@@ -269,7 +269,7 @@
                 <div class="pp-head"><b>组件预览</b><em id="perf-picked-count">0 项</em></div>
                 <div class="perf-preview" id="perf-preview"></div>
                 <div class="pp-foot">
-                  <span class="pp-tip">最左侧「时间」固定，不占指标名额 · 点击「实时指标」卡片可增删</span>
+                  <span class="pp-tip">最左侧「时间」固定，不占指标名额 · 点击「实时指标」卡片可增删，卡片右下角的 ℃ 开关决定该列是否显示温度</span>
                   <button class="pp-toggle" id="perf-add-desktop" data-act="perf-add-desktop" type="button" aria-pressed="false">
                     <span class="ppt-label">添加到桌面</span><span class="switch"></span>
                   </button>
@@ -282,7 +282,7 @@
               <div class="srow2">
                 <div class="lab">
                   CPU 温度 / 硬盘温度 / GPU 使用率 / GPU 温度
-                  <small>这些指标需要管理员权限与厂商接口；未授权时以 N/A 占位。普通内存条通常没有温度传感器，内存温度始终为 N/A。</small>
+                  <small>温度与 GPU 指标需要管理员权限与厂商接口；未授权时对应列的温度显示「—」。普通内存条没有温度传感器，所以内存不提供温度开关。</small>
                 </div>
                 <div class="right">
                   <button class="btn primary" data-act="perf-admin" id="perf-admin-btn">获取管理员权限</button>
