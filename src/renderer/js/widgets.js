@@ -135,7 +135,6 @@ function perfColumn(key, s, admin) {
         value: na ? 'N/A' : used ? gbText(s.memUsed) : String(Math.round(v)),
         unit: na ? '' : used ? 'GB' : '%',
         sub: [pct(v)].filter(Boolean),
-        fill: na ? 0 : Math.max(0, Math.min(100, v)),
         fixedMax: 100
       };
     }
@@ -144,7 +143,6 @@ function perfColumn(key, s, admin) {
         na, cap: gbOf(s?.diskTotal) ? `${gbText(s.diskTotal)} GB` : '100%',
         value: na ? 'N/A' : String(Math.round(v)), unit: na ? '' : '%',
         sub: gbOf(s?.diskFree) ? [`剩余 ${gbText(s.diskFree)} GB`] : [],
-        fill: na ? 0 : Math.max(0, Math.min(100, v)),
         fixedMax: 100
       };
     case 'gpu':
@@ -781,19 +779,27 @@ export const REGISTRY = {
       /** 时间列自己不产生数据，只按分钟走；和时钟一样受「显示秒」开关控制 */
       const TIME_HTML = `<div class="pf-item pf-time" data-key="time">
           <div class="pf-head"><i class="pf-dot"></i><span class="pf-n">时间</span><em class="pf-cap"></em></div>
-          <div class="pf-v"></div>
-          <div class="pf-sub"><span></span></div>
+          <div class="pf-plot">
+            <div class="pf-data">
+              <div class="pf-v"></div>
+              <div class="pf-sub"><span></span></div>
+            </div>
+          </div>
         </div>`;
 
+      /** 指标列只有两段：一行标题，下面是「走势线铺满、数值压在图上」的绘图区 */
       const itemHtml = (key) => {
         if (key === 'time') return TIME_HTML;
         const m = PERF_METRICS.find((x) => x.key === key);
         return `<div class="pf-item" data-key="${esc(key)}" style="--pf-hue:${PERF_HUE[key] || '#8a8a8a'}">
-          <i class="pf-fill"></i>
           <div class="pf-head"><i class="pf-dot"></i><span class="pf-n">${esc(m?.name || key)}</span><em class="pf-cap"></em></div>
-          <div class="pf-v"></div>
-          <div class="pf-sub"><span></span><span></span></div>
-          <svg class="pf-spark" preserveAspectRatio="none"></svg>
+          <div class="pf-plot">
+            <svg class="pf-spark" preserveAspectRatio="none"></svg>
+            <div class="pf-data">
+              <div class="pf-v"></div>
+              <div class="pf-sub"><span></span><span></span></div>
+            </div>
+          </div>
         </div>`;
       };
 
@@ -801,21 +807,30 @@ export const REGISTRY = {
         const svg = col.refs.spark;
         if (!svg) return;
         const vals = series.get(col.key) || [];
-        const w = svg.clientWidth || 76;
-        const h = svg.clientHeight || 13;
-        const { line, area } = spark(vals, w, h, 1.5, col.fixedMax || 0);
+        // SVG 铺满整个绘图区（图表占满剩余空间），但曲线画在下半区：
+        // 峰顶压在数字基线以下，数字与副信息才认得出
+        const w = svg.clientWidth || 74;
+        const h = svg.clientHeight || 32;
+        const top = Math.round(h * 0.55);
+        const { line, area } = spark(vals, w, h - top, 1.5, col.fixedMax || 0);
         svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
         if (!line) {
           svg.innerHTML = '';
           return;
         }
         const gid = `pf-g-${col.key}`;
-        svg.innerHTML = `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stop-color="${col.hue}" stop-opacity=".26"/>
-            <stop offset="1" stop-color="${col.hue}" stop-opacity="0"/>
-          </linearGradient></defs>
-          <path d="${area}" fill="url(#${gid})"/>
-          <path d="${line}" fill="none" stroke="${col.hue}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>`;
+        // 渐变都按「整块绘图区」铺：上方是数字与副信息的位置，透明一点，
+        // 越往下越实，视线自然落在下半区的走势上
+        svg.innerHTML = `<defs>
+            <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="${col.hue}" stop-opacity="0"/>
+              <stop offset="1" stop-color="${col.hue}" stop-opacity=".22"/>
+            </linearGradient>
+          </defs>
+          <g transform="translate(0,${top})">
+            <path d="${area}" fill="url(#${gid})"/>
+            <path d="${line}" fill="none" stroke="${col.hue}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+          </g>`;
       };
 
       const paintTime = () => {
@@ -836,7 +851,6 @@ export const REGISTRY = {
         col.refs.sub.forEach((el, i) => {
           el.textContent = d.sub[i] || '';
         });
-        if (col.refs.fill) col.refs.fill.style.width = `${d.fill || 0}%`;
         drawSpark(col);
       };
 
@@ -861,7 +875,6 @@ export const REGISTRY = {
             cap: el.querySelector('.pf-cap'),
             value: el.querySelector('.pf-v'),
             sub: [...el.querySelectorAll('.pf-sub span')],
-            fill: el.querySelector('.pf-fill'),
             spark: el.querySelector('.pf-spark')
           }
         }));

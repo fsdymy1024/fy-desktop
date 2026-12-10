@@ -594,9 +594,9 @@ body[data-glass="1"] .surface::before {
 }
 
 /* --- 游戏性能：横排指标栏 --- */
-/* 一列四层：点 + 名 + 量程 / 大字数值 / 副信息 / 走势线。
-   卡片高度取中号卡的一半（51），四行都要压进去：行距只留 1~2px，
-   字号比中号卡小一档，多了任何一段留白都会把走势线挤出底边。 */
+/* 一列两段：一行标题（点 + 名 + 量程），下面是绘图区。
+   走势线铺满整个绘图区，数值与副信息叠在绘图区左上角——数据和曲线共用一块地方，
+   不再像以前那样「上面文字、底下一条线」。 */
 .card[data-kind="perf"] > .body {
   padding: 0;
 }
@@ -625,20 +625,6 @@ body[data-glass="1"] .surface::before {
 
 .pf-item:first-child {
   border-left: 0;
-}
-
-/* 占用率底色：压在数值行身后，从左侧铺满当前百分比，读的是「用了多少」而不是数字。
-   用 hue 本身 + 低透明度，暮色材质下也不会刺眼。 */
-.pf-fill {
-  position: absolute;
-  left: 0;
-  top: 14px;
-  height: 21px;
-  width: 0;
-  border-radius: 0 3px 3px 0;
-  pointer-events: none;
-  opacity: .16;
-  background: linear-gradient(90deg, var(--pf-hue, var(--accent)), transparent);
 }
 
 .pf-head {
@@ -680,12 +666,38 @@ body[data-glass="1"] .surface::before {
   --pf-hue: var(--accent);
 }
 
-.pf-v {
+/* 绘图区：标题下面到卡片底边全部给它。走势线在其中铺满，
+   数值与副信息作为一层浮在最上面（左上角），图表和数据共用同一块地方。 */
+.pf-plot {
   position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 2px;
+}
+
+.pf-spark {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* 数值在绘图区左上、副信息紧贴其下（不分散到两边，给曲线让出下半区） */
+.pf-data {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  pointer-events: none;
+}
+
+.pf-v {
   display: flex;
   align-items: baseline;
   gap: 2px;
-  margin-top: 2px;
   min-width: 0;
   color: var(--ink);
   white-space: nowrap;
@@ -697,41 +709,35 @@ body[data-glass="1"] .surface::before {
   line-height: 1;
   letter-spacing: -0.2px;
   font-variant-numeric: tabular-nums;
+  /* 曲线从数字背后穿过时也认得出字形 */
+  text-shadow: 0 1px 3px rgba(12, 12, 16, .45);
 }
 
 .pf-v small {
   font-size: 8px;
   font-weight: 500;
   color: var(--ink2);
+  text-shadow: 0 1px 3px rgba(12, 12, 16, .45);
 }
 
 .pf-sub {
-  position: relative;
   display: flex;
   gap: 6px;
   margin-top: 1px;
   min-width: 0;
   font-size: 8px;
   line-height: 1;
-  color: var(--ink3);
+  /* 副信息压在曲线上：比常规的 ink3 亮一档，再配一道暗晕才读得清 */
+  color: var(--ink2);
+  opacity: .92;
   white-space: nowrap;
   overflow: hidden;
+  text-shadow: 0 1px 3px rgba(12, 12, 16, .55);
 }
 
 .pf-sub span {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* 走势线贴底：副信息紧随数值，剩余高度全给曲线。
-   半高卡只够一条细线，再高就要挤掉副信息。 */
-.pf-spark {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 7px;
-  margin-top: auto;
-  overflow: visible;
 }
 
 .pf-item.na {
