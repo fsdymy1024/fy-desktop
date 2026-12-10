@@ -601,6 +601,15 @@ body[data-glass="1"] .surface::before {
   padding: 0;
 }
 
+/* 这条横条不要外框：它是一条状态栏，不是一个盒子。
+   .surface 的边框是两样东西——1px 的 border 和 --edge 那四条 1px 内描边，
+   只去掉 border 的话四条白描边还在，看着仍是一圈线，所以两样一起去。
+   卡片的形状靠背景（玻璃是白膜 + 模糊底图，暮色/石墨/色谱是不透明底）和圆角维持。 */
+.card[data-kind="perf"].surface {
+  border: 0;
+  box-shadow: none;
+}
+
 .pf-row {
   display: flex;
   align-items: stretch;
