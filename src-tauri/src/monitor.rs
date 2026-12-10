@@ -30,8 +30,23 @@ pub struct Link {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Metrics {
     pub cpu: f32,
+    /// 当前频率（MHz），取所有逻辑核的最大值；取不到是 0。
+    /// 卡片上要显示「4.11 GHz」，实时频率比型号里的基准频率有用。
+    #[serde(rename = "cpuFreq", default)]
+    pub cpu_freq: u64,
     pub mem: f32,
+    /// 已用 / 总物理内存（字节）。卡片要写「23.7 / 31.8 GB」，
+    /// 只有百分比反推不出总量，干脆一起送过去。
+    #[serde(rename = "memUsed", default)]
+    pub mem_used: u64,
+    #[serde(rename = "memTotal", default)]
+    pub mem_total: u64,
     pub disk: f32,
+    /// 系统盘的总量 / 剩余（字节），给磁盘列的副信息用。
+    #[serde(rename = "diskTotal", default)]
+    pub disk_total: u64,
+    #[serde(rename = "diskFree", default)]
+    pub disk_free: u64,
     pub cores: usize,
     pub uptime: u64,
     /// bytes/s
@@ -254,7 +269,8 @@ fn link_speed(nets: &Networks, iface: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn disk_usage(disks: &Disks) -> f32 {
+/// 系统盘（优先 C:）的占用率、总量与剩余，单位分别是 % / 字节 / 字节。
+fn disk_space(disks: &Disks) -> (f32, u64, u64) {
     let mut best: Option<(u64, u64)> = None;
     for d in disks.iter() {
         let mount = d.mount_point().to_string_lossy().to_uppercase();
@@ -273,9 +289,13 @@ fn disk_usage(disks: &Disks) -> f32 {
         (t, a)
     });
     if total == 0 {
-        return 0.0;
+        return (0.0, 0, 0);
     }
-    (((total - avail) as f64 / total as f64) * 100.0) as f32
+    (
+        (((total - avail) as f64 / total as f64) * 100.0) as f32,
+        total,
+        avail,
+    )
 }
 
 /// 自检/诊断用：单独探一次出口网卡身份
@@ -332,6 +352,8 @@ pub fn spawn(app: AppHandle) {
             tick += 1;
 
             sys.refresh_cpu_usage();
+            // 频率不在 usage 刷新范围里，单独取一次；1s 一次的开销可以忽略
+            sys.refresh_cpu_frequency();
             sys.refresh_memory();
             nets.refresh(true);
 
@@ -362,13 +384,21 @@ pub fn spawn(app: AppHandle) {
             }
 
             let total_mem = sys.total_memory().max(1);
+            let (disk, disk_total, disk_free) = disk_space(&disks);
+            // 各核频率取最大：省电降频时只看第一个核会显得整机在空转
+            let cpu_freq = sys.cpus().iter().map(|c| c.frequency()).max().unwrap_or(0);
             let (ip, iface) = net_identity(&nets);
             let rate = link_speed(&nets, &iface);
             let sensor = crate::sensors::latest().unwrap_or_default();
             let metrics = Metrics {
                 cpu: sys.global_cpu_usage().clamp(0.0, 100.0),
+                cpu_freq,
                 mem: (sys.used_memory() as f64 / total_mem as f64 * 100.0) as f32,
-                disk: disk_usage(&disks),
+                mem_used: sys.used_memory(),
+                mem_total: total_mem,
+                disk,
+                disk_total,
+                disk_free,
                 cores: sys.cpus().len(),
                 uptime: System::uptime().unwrap_or(0),
                 down: smooth_down,
