@@ -113,12 +113,28 @@ const rgbaOf = (hex, a) => {
 };
 
 /**
+ * 色带在哪个颜色空间里插值。sRGB 直接插值是两色之间的**直线**：互补的两色在中点会一起
+ * 掉进灰里（紫→琥珀、粉→绿都是这样），那一段既不鲜艳也不是任何一列的颜色，看着就是一道
+ * 生硬的分界。oklch 里色相沿色轮走、明度与彩度各自插值，中间经过的是真正介于两者之间的
+ * 那些色相，过渡才是连续的。Safari 16.4 之前的 WebKit 不认这个语法，检测不到就退回 sRGB。
+ */
+const WASH_SPACE = (() => {
+  try {
+    return CSS.supports('background-image', 'linear-gradient(90deg in oklch, #000, #fff)') ? ' in oklch' : '';
+  } catch {
+    return '';
+  }
+})();
+
+/**
  * 色谱材质下整条横条的底色：**一道横向色带**，不是每列一块色底。
- * 每列色相落在自己列的中线上（最浓），相邻两列之间由浏览器平滑插值，
+ * 每列色相落在自己列的中线上，相邻两列之间由浏览器平滑插值，
  * 列缝处没有颜色突变，也就没有可辨认的竖边——这正是「颜色不要再当分隔线」的意思。
  * 两端淡成透明，卡片左右边缘不会切出色块。
+ * 透明度 0.24：再淡，中间那几段偏暗的色相会糊进深色卡面，看起来是「有颜色 → 没颜色 →
+ * 有颜色」，反而更像一道分界；再浓就压过文字。
  */
-function perfWash(hues, alpha = 0.18) {
+function perfWash(hues, alpha = 0.24) {
   if (!hues.length) return 'none';
   const n = hues.length;
   const stops = [`${rgbaOf(hues[0], 0)} 0%`];
@@ -126,7 +142,7 @@ function perfWash(hues, alpha = 0.18) {
     stops.push(`${rgbaOf(h, alpha)} ${(((i + 0.5) / n) * 100).toFixed(2)}%`);
   });
   stops.push(`${rgbaOf(hues[n - 1], 0)} 100%`);
-  return `linear-gradient(90deg, ${stops.join(', ')})`;
+  return `linear-gradient(90deg${WASH_SPACE}, ${stops.join(', ')})`;
 }
 
 const gbOf = (bytes) => (Number.isFinite(bytes) && bytes > 0 ? bytes / 1073741824 : 0);
