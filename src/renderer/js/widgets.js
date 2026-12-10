@@ -95,6 +95,40 @@ const PERF_HUE = {
   fps: '#e2622c'
 };
 
+/** 一列的颜色：优先读 CSS 里的 --pf-hue（时间列在 CSS 里指向 --accent），
+ *  读不到或不是十六进制就退回 PERF_HUE。色点、走势线、色谱色带都走这一个来源。 */
+const hueOf = (el) => {
+  const v = getComputedStyle(el).getPropertyValue('--pf-hue').trim();
+  return /^#[0-9a-f]{3,8}$/i.test(v) ? v : PERF_HUE[el.dataset.key] || '#8a8a8a';
+};
+
+/** #rrggbb（或 #rgb）→ rgba(r, g, b, a)。
+ *  色谱的色带要带透明度，用 color-mix 会要求 Chromium 111 / Safari 16.2 以上，
+ *  这里只做一次十六进制拆位，不依赖浏览器版本。 */
+const rgbaOf = (hex, a) => {
+  const h = String(hex || '#8a8a8a').replace('#', '');
+  const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+  const n = parseInt(full, 16) || 0x8a8a8a;
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+};
+
+/**
+ * 色谱材质下整条横条的底色：**一道横向色带**，不是每列一块色底。
+ * 每列色相落在自己列的中线上（最浓），相邻两列之间由浏览器平滑插值，
+ * 列缝处没有颜色突变，也就没有可辨认的竖边——这正是「颜色不要再当分隔线」的意思。
+ * 两端淡成透明，卡片左右边缘不会切出色块。
+ */
+function perfWash(hues, alpha = 0.18) {
+  if (!hues.length) return 'none';
+  const n = hues.length;
+  const stops = [`${rgbaOf(hues[0], 0)} 0%`];
+  hues.forEach((h, i) => {
+    stops.push(`${rgbaOf(h, alpha)} ${(((i + 0.5) / n) * 100).toFixed(2)}%`);
+  });
+  stops.push(`${rgbaOf(hues[n - 1], 0)} 100%`);
+  return `linear-gradient(90deg, ${stops.join(', ')})`;
+}
+
 const gbOf = (bytes) => (Number.isFinite(bytes) && bytes > 0 ? bytes / 1073741824 : 0);
 /** GB 文本：上了 100G 就不要小数位，否则一列里塞不下 */
 const gbText = (bytes) => {
@@ -893,7 +927,9 @@ export const REGISTRY = {
         cols = [...row.querySelectorAll('.pf-item')].map((el) => ({
           el,
           key: el.dataset.key,
-          hue: PERF_HUE[el.dataset.key] || '#8a8a8a',
+          // 色相统一取自列的 --pf-hue：指标列由 itemHtml 写成自己的颜色，
+          // 时间列在 CSS 里指向 --accent。色点、走势线、色谱色带因此同源，改一处不会分家。
+          hue: hueOf(el),
           fixedMax: 0,
           // 温度开关跟着卡片配置走，重建列时从最新的一份重新算
           temp: tempKeys.includes(el.dataset.key),
@@ -906,6 +942,8 @@ export const REGISTRY = {
             spark: el.querySelector('.pf-spark')
           }
         }));
+        // 色谱的色带跟着列走：删掉一列，色相的中线位置也跟着重新摊开
+        row.style.setProperty('--pf-wash', perfWash(cols.map((c) => c.hue)));
       };
 
       build();

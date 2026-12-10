@@ -813,20 +813,26 @@ body[data-glass="1"] .surface::before {
   color: #d9722f;
 }
 
-/* 色谱材质：一列一色，颜色本身就是分界，所以不画分隔线。
-   底色必须到列的两侧就淡没：铺满整列的话，相邻两列的不同色块会在列缝处撞出一条硬边，
-   看起来还是一条分隔线。改成顶部居中的柔光后，列与列之间没有可辨认的竖线。 */
+/* 色谱材质：整条横条铺一道横向色带，**不再是每列一块色底**。
+   以前是每列一个径向柔光（列心亮、到列的两侧淡没），两列不同色相在列缝处交接，
+   哪怕柔光已经淡出，视觉上仍是一道道竖着的色块——那就是「用颜色当分隔线」。
+   现在色带只有一条：颜色横向连续，列与列之间由渐变自然过渡，没有边可看；
+   色相仍按列排（每列自己的颜色落在自己那一列的中线上），所以看见的颜色还是那一列的。
+   色带内容由 widgets.js 的 perfWash() 算好写进 --pf-wash（列数变了要重算）。 */
 .card[data-material="spectrum"][data-kind="perf"] .pf-item {
   border-left: 0;
 }
 
-.card[data-material="spectrum"][data-kind="perf"] .pf-item::before {
+.card[data-material="spectrum"][data-kind="perf"] .pf-row {
+  position: relative;
+}
+
+.card[data-material="spectrum"][data-kind="perf"] .pf-row::before {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: radial-gradient(70% 110% at 50% -10%, var(--pf-hue, var(--accent)), transparent 72%);
-  opacity: .2;
+  background-image: var(--pf-wash, none);
 }
 
 /* --- 系统监视 --- */
