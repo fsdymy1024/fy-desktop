@@ -667,12 +667,16 @@ body[data-glass="1"] .surface::before {
 }
 
 /* 绘图区：标题下面到卡片底边全部给它。走势线在其中铺满，
-   数值与副信息作为一层浮在最上面（左上角），图表和数据共用同一块地方。 */
+   数值与副信息作为一层浮在最上面（左上角），图表和数据共用同一块地方。
+   字用窄体：Bahnschrift 带 wdth 轴，收窄后同样的列宽能多放一位数，字形也更瘦长；
+   中文没有窄体，逐字回落到正文字体（--font）。 */
 .pf-plot {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
   margin-top: 2px;
+  font-family: "Bahnschrift", var(--font);
+  font-stretch: 75%;
 }
 
 .pf-spark {
@@ -705,7 +709,8 @@ body[data-glass="1"] .surface::before {
 
 .pf-v b {
   font-size: 17px;
-  font-weight: 600;
+  /* 窄体之后 600 会糊成一团，Regular 的笔画正好压得住下面的曲线 */
+  font-weight: 400;
   line-height: 1;
   letter-spacing: -0.2px;
   font-variant-numeric: tabular-nums;
@@ -715,7 +720,7 @@ body[data-glass="1"] .surface::before {
 
 .pf-v small {
   font-size: 8px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--ink2);
   text-shadow: 0 1px 3px rgba(12, 12, 16, .45);
 }
@@ -725,7 +730,8 @@ body[data-glass="1"] .surface::before {
   gap: 6px;
   margin-top: 1px;
   min-width: 0;
-  font-size: 8px;
+  /* Bahnschrift 的 x 高度比正文字体小一档，8px 看着发虚，往上抬半像素 */
+  font-size: 8.5px;
   line-height: 1;
   /* 副信息压在曲线上：比常规的 ink3 亮一档，再配一道暗晕才读得清 */
   color: var(--ink2);
@@ -746,7 +752,7 @@ body[data-glass="1"] .surface::before {
 
 .pf-item.na .pf-v b {
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--ink3);
 }
 
