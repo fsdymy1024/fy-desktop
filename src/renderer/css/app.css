@@ -701,7 +701,9 @@ body[data-glass="1"] .surface::before {
   --pf-hue: var(--accent);
 }
 
-/* 时间列没有副信息行：星期挪到绘图区右下角，空出来的高度让时间整体往下落 */
+/* 时间列没有副信息行：星期挪到绘图区右下角，空出来的高度让时间整体往下落。
+   星期不贴底边：底部留 3px（加上列自己的 1px 内边距，离卡片底边 4px），
+   不然它和 17px 的圆角挤在一起，读起来像被切掉一截。 */
 .pf-time .pf-data {
   justify-content: center;
 }
@@ -709,7 +711,7 @@ body[data-glass="1"] .surface::before {
 .pf-week {
   position: absolute;
   right: 0;
-  bottom: 0;
+  bottom: 3px;
   font-style: normal;
   font-size: 8.5px;
   line-height: 1;
