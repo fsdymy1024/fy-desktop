@@ -56,8 +56,9 @@ export const dimsOf = (size) => SIZE_DIMS[size] || SIZE_DIMS.m;
  *  最左侧永远有一列时间（不可增删），所以列数 = 指标数 + 1。
  *  和 config.rs 的 perf_dims() 是同一套数。 */
 export const PERF_CELL = 90;
-/** 一列里要放「指标名 / 大数值 / 副信息 / 走势线」四行，78 是吸附网格（6）的整数倍 */
-export const PERF_ROW_H = 78;
+/** 卡片高度取中号卡（102）的一半 = 51：桌面上是一根横条，不是一块面板。
+ *  这是全项目唯一不按吸附网格（6）取整的高度，竖向叠放时缝隙会差半格。 */
+export const PERF_ROW_H = 51;
 export function perfDims(count) {
   const n = Math.max(0, Math.min(12, count || 0));
   // 时间列永远在，哪怕一个指标都没选

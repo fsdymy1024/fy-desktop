@@ -46,8 +46,9 @@ pub fn sizes_for(kind: &str) -> &'static [&'static str] {
 /// 最左侧还有一列固定时间（不可增删），所以列数是「指标数 + 1」。
 /// 与前端 widgets.js 的 perfDims() 是同一套数，normalize 用它重算 w/h。
 pub const PERF_CELL: f64 = 90.0;
-/// 一列要放下「指标名 / 大数值 / 副信息 / 走势线」四行，78 是 6 的整数倍。
-pub const PERF_ROW_H: f64 = 78.0;
+/// 高度取中号卡（102）的一半 = 51：桌面上是一根横条，不是一块面板。
+/// 这是唯一不按吸附网格 6 取整的高度，竖向叠放时缝隙会差半格。
+pub const PERF_ROW_H: f64 = 51.0;
 pub fn perf_dims(count: usize) -> (f64, f64) {
     let n = count.min(12) as f64;
     // 时间列永远在，哪怕一个指标都没选

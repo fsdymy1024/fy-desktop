@@ -271,9 +271,14 @@ body[data-glass="1"] .surface::before {
   cursor: grabbing;
 }
 
-/* perf 卡最上面就是指标名，拖拽条压到 8px，别盖住第一行字 */
+/* perf 卡只有半高，顶边第一行就是指标名：拖拽条压到 8px，
+   那颗悬停才出现的小手柄也收起来——它会正好压在第一列的名字上。 */
 .card[data-kind="perf"] .card-drag {
   height: 8px;
+}
+
+.card[data-kind="perf"] .card-drag::after {
+  display: none;
 }
 
 /* 点一下能打开系统界面的卡片；编辑态的 cursor: grab 特异性更高，会覆盖它 */
@@ -590,7 +595,8 @@ body[data-glass="1"] .surface::before {
 
 /* --- 游戏性能：横排指标栏 --- */
 /* 一列四层：点 + 名 + 量程 / 大字数值 / 副信息 / 走势线。
-   卡片内边距归零，78px 高全靠列自己排，多一层 padding 就塞不下。 */
+   卡片高度取中号卡的一半（51），四行都要压进去：行距只留 1~2px，
+   字号比中号卡小一档，多了任何一段留白都会把走势线挤出底边。 */
 .card[data-kind="perf"] > .body {
   padding: 0;
 }
@@ -611,7 +617,7 @@ body[data-glass="1"] .surface::before {
   display: flex;
   flex-direction: column;
   /* 上留白让开 8px 的拖拽条，底边留给走势线 */
-  padding: 9px 8px 5px;
+  padding: 5px 8px 1px;
   overflow: hidden;
   /* 相邻格子共用一条分隔线：只画左边框，格子之间不留缝 */
   border-left: 1px solid rgba(120, 90, 70, .14);
@@ -626,8 +632,8 @@ body[data-glass="1"] .surface::before {
 .pf-fill {
   position: absolute;
   left: 0;
-  top: 21px;
-  height: 24px;
+  top: 14px;
+  height: 21px;
   width: 0;
   border-radius: 0 3px 3px 0;
   pointer-events: none;
@@ -679,14 +685,14 @@ body[data-glass="1"] .surface::before {
   display: flex;
   align-items: baseline;
   gap: 2px;
-  margin-top: 6px;
+  margin-top: 2px;
   min-width: 0;
   color: var(--ink);
   white-space: nowrap;
 }
 
 .pf-v b {
-  font-size: 19px;
+  font-size: 17px;
   font-weight: 600;
   line-height: 1;
   letter-spacing: -0.2px;
@@ -694,7 +700,7 @@ body[data-glass="1"] .surface::before {
 }
 
 .pf-v small {
-  font-size: 8.5px;
+  font-size: 8px;
   font-weight: 500;
   color: var(--ink2);
 }
@@ -703,10 +709,10 @@ body[data-glass="1"] .surface::before {
   position: relative;
   display: flex;
   gap: 6px;
-  margin-top: 3px;
+  margin-top: 1px;
   min-width: 0;
-  font-size: 8.5px;
-  line-height: 1.1;
+  font-size: 8px;
+  line-height: 1;
   color: var(--ink3);
   white-space: nowrap;
   overflow: hidden;
@@ -717,12 +723,13 @@ body[data-glass="1"] .surface::before {
   text-overflow: ellipsis;
 }
 
-/* 走势线贴底：副信息紧随数值，剩余高度全给曲线 */
+/* 走势线贴底：副信息紧随数值，剩余高度全给曲线。
+   半高卡只够一条细线，再高就要挤掉副信息。 */
 .pf-spark {
   position: relative;
   display: block;
   width: 100%;
-  height: 13px;
+  height: 7px;
   margin-top: auto;
   overflow: visible;
 }
@@ -732,7 +739,7 @@ body[data-glass="1"] .surface::before {
 }
 
 .pf-item.na .pf-v b {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--ink3);
 }
