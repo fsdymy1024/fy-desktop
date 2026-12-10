@@ -819,17 +819,28 @@ export const REGISTRY = {
           return;
         }
         const gid = `pf-g-${col.key}`;
-        // 渐变都按「整块绘图区」铺：上方是数字与副信息的位置，透明一点，
-        // 越往下越实，视线自然落在下半区的走势上
+        const mid = `pf-m-${col.key}`;
+        // 两条渐变合起来铺出「从右下角长出来」的感觉：
+        // 竖向从透明到实色（视线落在下半区），横向从左到右渐显（最新的一段最清楚）
         svg.innerHTML = `<defs>
             <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stop-color="${col.hue}" stop-opacity="0"/>
               <stop offset="1" stop-color="${col.hue}" stop-opacity=".22"/>
             </linearGradient>
+            <linearGradient id="${mid}-g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${w}" y2="0">
+              <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+              <stop offset=".45" stop-color="#fff" stop-opacity=".62"/>
+              <stop offset="1" stop-color="#fff" stop-opacity="1"/>
+            </linearGradient>
+            <mask id="${mid}" maskUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">
+              <rect x="0" y="0" width="${w}" height="${h}" fill="url(#${mid}-g)"/>
+            </mask>
           </defs>
-          <g transform="translate(0,${top})">
-            <path d="${area}" fill="url(#${gid})"/>
-            <path d="${line}" fill="none" stroke="${col.hue}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/>
+          <g mask="url(#${mid})">
+            <g transform="translate(0,${top})">
+              <path d="${area}" fill="url(#${gid})"/>
+              <path d="${line}" fill="none" stroke="${col.hue}" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+            </g>
           </g>`;
       };
 
