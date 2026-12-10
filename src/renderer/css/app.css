@@ -2718,6 +2718,11 @@ body[data-material="spectrum"] .panel,
   background-image: radial-gradient(140% 100% at 2% -12%, var(--glow-1) 0%, transparent 62%),
     radial-gradient(120% 95% at 104% 112%, var(--glow-2) 0%, transparent 60%),
     linear-gradient(115deg, transparent 38%, var(--glow-3) 100%);
+  /* 必须盖掉 .surface::after 给噪点用的 140px 平铺：不写这两行，折射光会按
+     140×140 一格重复，格边就是一条竖向的亮/暗缝——性能条这种整条渐变上尤其显眼，
+     一条条等距的「线」全是这里出来的。面板那条规则早就盖了，卡片这条漏了。 */
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
 }
 
 body[data-material="spectrum"] .cell,
