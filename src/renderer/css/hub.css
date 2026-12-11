@@ -1101,14 +1101,138 @@ body[data-page="about"] .page-about {
   box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.28);
 }
 
+/* 播放控制：当前曲目 + 一条细进度线 + 一排按钮；音量跟着同一张卡放在下面 */
+.mpc {
+  padding: 10px 12px 2px;
+}
+
+.mpc-now {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mpc-now b {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mpc-now span {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 9.5px;
+  color: var(--ink3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mpc-now em {
+  flex: 0 0 auto;
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+
+.mpc-prog {
+  position: relative;
+  height: 3px;
+  margin-top: 9px;
+  border-radius: 3px;
+  background: var(--line);
+  cursor: pointer;
+}
+
+/* 3px 的线太细点不准：透明伪元素把热区上下各撑开 6px */
+.mpc-prog::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+
+.mpc-prog i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: 0;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 0.25s linear;
+}
+
+.mpc-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+}
+
+.mpc-btn {
+  width: 28px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--ink2);
+}
+
+.mpc-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mpc-btn:hover:not(:disabled) {
+  background: var(--card2);
+  color: var(--ink);
+}
+
+.mpc-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.mpc-btn.play {
+  background: var(--card2);
+  color: var(--ink);
+}
+
+/* 顺序键带文字：只有图标时「顺序 / 随机」两种状态分不清 */
+.mpc-btn.wide {
+  width: auto;
+  display: flex;
+  gap: 5px;
+  padding: 0 9px;
+  font-size: 10px;
+}
+
+.mpc-btn.wide.on {
+  color: var(--accent);
+  background: var(--card2);
+}
+
+/* 音量百分比放在滑块左边，别去抢卡片标题右侧的位置 */
+.srow2 .volpct {
+  font-size: 10px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+  min-width: 30px;
+  text-align: right;
+}
+
 /* 本地曲库：上千首也不能把设置页撑成无限长，限高滚动 */
 .tracklist {
   max-height: 232px;
   overflow-y: auto;
   overscroll-behavior: contain;
-}
-
-.tracklist::-webkit-scrollbar {
+}.tracklist::-webkit-scrollbar {
   width: 8px;
 }
 

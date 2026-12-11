@@ -248,10 +248,36 @@
                 <div id="music-folders"></div>
               </div>
               <div class="setcard">
-                <div class="sc-head"><b>音量</b><em id="music-volume-note">80%</em></div>
+                <div class="sc-head"><b>播放控制</b><em id="music-play-note">未在播放</em></div>
+                <div class="mpc">
+                  <div class="mpc-now">
+                    <b id="music-play-title">未在播放</b>
+                    <span id="music-play-artist">在下面的曲库里点一首就开始播放</span>
+                    <em id="music-play-time">0:00 / 0:00</em>
+                  </div>
+                  <div class="mpc-prog" id="music-play-prog" title="点一下跳转"><i id="music-play-fill"></i></div>
+                  <div class="mpc-bar">
+                    <button class="mpc-btn" data-act="music-prev" title="上一首" aria-label="上一首">
+                      <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M4 2.5v9M13 2.5L5.6 7 13 11.5z"/></svg>
+                    </button>
+                    <button class="mpc-btn play" data-act="music-toggle" title="播放 / 暂停" aria-label="播放或暂停">
+                      <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M5.5 3.2v9.6l7.8-4.8z"/></svg>
+                    </button>
+                    <button class="mpc-btn" data-act="music-next" title="下一首" aria-label="下一首">
+                      <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M12 2.5v9M3 2.5L10.4 7 3 11.5z"/></svg>
+                    </button>
+                    <button class="mpc-btn wide" data-act="music-order" title="播放顺序：顺序" aria-label="播放顺序">
+                      <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2.6 4.2h6.2M2.6 8h6.2M2.6 11.8h3.4" fill="none" stroke-linecap="round"/><path d="M12.4 3.4v7.4M10.4 8.8l2 2 2-2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      <span>顺序</span>
+                    </button>
+                  </div>
+                </div>
                 <div class="srow2 oneline">
-                  <div class="lab">内置播放器音量<small>只影响本机文件播放，不改系统音量</small></div>
-                  <div class="right"><input type="range" id="music-volume" min="0" max="100" step="1" value="80" aria-label="内置播放器音量"></div>
+                  <div class="lab">音量<small>只影响本机文件播放，不改系统音量</small></div>
+                  <div class="right">
+                    <span class="volpct" id="music-volume-note">80%</span>
+                    <input type="range" id="music-volume" min="0" max="100" step="1" value="80" aria-label="内置播放器音量">
+                  </div>
                 </div>
               </div>
               <div class="setcard">

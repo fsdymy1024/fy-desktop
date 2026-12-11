@@ -843,6 +843,7 @@ function renderMusicLocal() {
 function renderMusicNow() {
   const now = $('#music-now');
   if (!now) return;
+  renderMusicPlay();
   const m = H.music;
   const st = $('#music-state');
   if (!m || !m.title) {
@@ -861,6 +862,99 @@ function renderMusicNow() {
     <div class="lab">${esc(m.title)}<small>${esc([m.artist, m.app].filter(Boolean).join(' · '))}</small></div>
     <div class="right"><span class="chip">${m.dur ? `${fmtMs(m.pos)} / ${fmtMs(m.dur)}` : '—'}</span></div>
   </div>`;
+}
+
+/* ---- 播放控制（内置播放器） ---- */
+
+/** 16×16 的按钮图标，和桌面音乐卡同一套画法。 */
+const MPC_ICON = {
+  prev: '<path d="M4 2.5v9M13 2.5L5.6 7 13 11.5z"/>',
+  next: '<path d="M12 2.5v9M3 2.5L10.4 7 3 11.5z"/>',
+  play: '<path d="M5.5 3.2v9.6l7.8-4.8z"/>',
+  pause: '<path d="M5.4 3v10M10.6 3v10" stroke-width="2"/>',
+  order:
+    '<path d="M2.6 4.2h6.2M2.6 8h6.2M2.6 11.8h3.4" fill="none" stroke-linecap="round"/><path d="M12.4 3.4v7.4M10.4 8.8l2 2 2-2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+  shuffle:
+    '<path d="M2.4 4.2h2.2l6 7.6h2.4M2.4 11.8h2.2l2-2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="m11.8 2.4 1.9 1.8-1.9 1.8M11.8 9.8l1.9 1.8-1.9 1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+};
+
+const mpcSvg = (key) =>
+  `<svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${
+    MPC_ICON[key] || MPC_ICON.play
+  }</svg>`;
+
+/** 播放控制卡：曲目、进度与四颗键。数据全来自 music 事件的快照，和桌面卡同源。 */
+function renderMusicPlay() {
+  const title = $('#music-play-title');
+  if (!title) return;
+  const m = H.music;
+  const has = !!m?.title;
+  const dur = Number(m?.dur) || 0;
+  const pos = Number(m?.pos) || 0;
+
+  title.textContent = has ? m.title : '未在播放';
+  const artist = $('#music-play-artist');
+  if (artist) {
+    artist.textContent = has
+      ? [m.artist, m.album].filter(Boolean).join(' · ') || '未知歌手'
+      : '在下面的曲库里点一首就开始播放';
+  }
+  const time = $('#music-play-time');
+  if (time) time.textContent = `${fmtMs(pos)} / ${fmtMs(dur)}`;
+  const fill = $('#music-play-fill');
+  if (fill) fill.style.width = `${dur > 0 ? Math.min(100, (pos / dur) * 100) : 0}%`;
+
+  const note = $('#music-play-note');
+  if (note) note.textContent = has ? (m.playing ? '播放中' : '已暂停') : '未在播放';
+
+  const bPlay = $('[data-act="music-toggle"]');
+  if (bPlay) bPlay.innerHTML = mpcSvg(m?.playing ? 'pause' : 'play');
+  const bPrev = $('[data-act="music-prev"]');
+  if (bPrev) bPrev.disabled = !m?.prev;
+  const bNext = $('[data-act="music-next"]');
+  if (bNext) bNext.disabled = !m?.next;
+
+  const bOrder = $('[data-act="music-order"]');
+  if (bOrder) {
+    const shuffle = (H.cfg?.music_order || 'order') === 'shuffle';
+    bOrder.classList.toggle('on', shuffle);
+    bOrder.innerHTML = `${mpcSvg(shuffle ? 'shuffle' : 'order')}<span>${shuffle ? '随机' : '顺序'}</span>`;
+    bOrder.title = `播放顺序：${shuffle ? '随机' : '顺序'}`;
+    bOrder.setAttribute('aria-label', bOrder.title);
+  }
+}
+
+async function musicControl(action, position) {
+  try {
+    await invoke('music_control', {
+      action,
+      position: typeof position === 'number' ? Math.max(0, Math.round(position)) : null
+    });
+  } catch (e) {
+    toast(`播放控制失败：${e?.message || e}`);
+  }
+}
+
+/** 顺序 / 随机在同一个键上切换，图标与文字一起换。 */
+async function toggleMusicOrder() {
+  const next = (H.cfg?.music_order || 'order') === 'shuffle' ? 'order' : 'shuffle';
+  try {
+    await invoke('music_set_order', { order: next });
+    H.cfg.music_order = next;
+    renderMusicPlay();
+  } catch (e) {
+    toast(`切换播放顺序失败：${e?.message || e}`);
+  }
+}
+
+/** 点进度条跳转：按落点比例换算成毫秒。 */
+function seekFromPointer(e) {
+  const bar = $('#music-play-prog');
+  const dur = Number(H.music?.dur) || 0;
+  if (!bar || dur <= 0) return;
+  const r = bar.getBoundingClientRect();
+  const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / (r.width || 1)));
+  musicControl('seek', Math.round(dur * ratio));
 }
 
 /** 歌词候选按「歌名|歌手」分组；没在播放就没有候选可列。 */
@@ -1694,6 +1788,11 @@ function bindEvents() {
     if (note) note.textContent = `${Math.round(Number(el.value) || 0)}%`;
   });
 
+  // 点播放控制卡上的进度线：按落点跳转（拖动进度条的那种手感这里不做）
+  document.addEventListener('click', (e) => {
+    if (e.target.closest?.('#music-play-prog')) seekFromPointer(e);
+  });
+
   // 歌词取色器：拖动过程中不写盘，松手定色（change）才落一次配置
   document.addEventListener('change', (e) => {
     const vol = e.target.closest?.('#music-volume');
@@ -1770,6 +1869,10 @@ function bindEvents() {
     if (act === 'music-folder-del') return removeMusicFolder(actEl.dataset.folder || '');
     if (act === 'music-rescan') return rescanMusic();
     if (act === 'music-track') return playMusicIndex(Number(actEl.dataset.index));
+    if (act === 'music-prev') return musicControl('prev');
+    if (act === 'music-toggle') return musicControl('toggle');
+    if (act === 'music-next') return musicControl('next');
+    if (act === 'music-order') return toggleMusicOrder();
     if (act === 'lyric-dir-add') return addLyricFolder();
     if (act === 'lyric-dir-del') return removeLyricFolder(actEl.dataset.dir || '');
     if (act === 'lyric-dir-default') return setLyricSaveDir(actEl.dataset.dir || '');
