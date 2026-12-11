@@ -24,6 +24,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+use windows_future::AsyncStatus;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
@@ -210,6 +211,17 @@ fn status_loop(app: AppHandle) {
     let mut manager: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
     let mut last_lyric_id = String::new();
     let mut last_pos_emit = Instant::now() - Duration::from_secs(1);
+    // 连续多久枚举不到任何会话，就认为手上的管理器已经过期（见下面的注释）
+    let mut empty_since: Option<Instant> = None;
+
+    // WinRT 的激活工厂要求当前线程有 COM 套间。这条线程是裸 std::thread 起的，
+    // 不初始化的话 RequestAsync 可能直接失败，表现就是一个播放器都看不到。
+    // 已经初始化过会返回 RPC_E_CHANGED_MODE，沿用现有套间即可，忽略。
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
 
     while !crate::is_shutting_down() {
         let wanted = music_widget_on(&app);
@@ -243,9 +255,25 @@ fn status_loop(app: AppHandle) {
                 Ok(s) => snap = s,
                 Err(e) => {
                     // 会话管理器偶尔会在播放器重开时失效：丢掉重建
-                    eprintln!("[music] 读取播放状态失败：{e}");
+                    log_once(&format!("读取播放状态失败：{e}"));
                     manager = None;
                 }
+            }
+        }
+
+        // 管理器会「变旧」：应用起落多了以后，同一个对象上枚举可能一直返回空列表，
+        // 表现就是「播放器在放，绑定列表却一个都没有」。连续空一段时间就换新的，
+        // 用户不必自己去点「重新检测」。真的没在放时重建也没代价，几毫秒的事。
+        if !local && manager.is_some() {
+            let empty = sessions().is_empty();
+            if empty {
+                let since = *empty_since.get_or_insert_with(Instant::now);
+                if since.elapsed() > Duration::from_secs(8) {
+                    manager = None;
+                    empty_since = None;
+                }
+            } else {
+                empty_since = None;
             }
         }
 
@@ -379,11 +407,32 @@ fn drain_actions(manager: &mut Option<GlobalSystemMediaTransportControlsSessionM
     // 提前写进去会让「刚点了暂停」这一刻被判成「没变化」，前端要等一秒才看到。
 }
 
+/// 同一条错误只落一次日志：这条线程每拍都可能撞上同一个问题。
+fn log_once(msg: &str) {
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let fresh = SAID
+        .lock()
+        .map(|mut g| {
+            if g.iter().any(|m| m == msg) {
+                false
+            } else {
+                g.push(msg.to_string());
+                g.truncate(8);
+                true
+            }
+        })
+        .unwrap_or(true);
+    if fresh {
+        eprintln!("[music] {msg}");
+        crate::desktop::log_launch(&format!("[music] {msg}"));
+    }
+}
+
 fn request_manager() -> Option<GlobalSystemMediaTransportControlsSessionManager> {
     match GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|o| o.join()) {
         Ok(m) => Some(m),
         Err(e) => {
-            eprintln!("[music] SMTC 会话管理器不可用：{e}");
+            log_once(&format!("SMTC 会话管理器不可用：{e}"));
             None
         }
     }
@@ -411,6 +460,7 @@ fn read_snapshot(
     if let Ok(mut g) = SESSIONS.lock() {
         *g = rows.clone();
     }
+    note_sessions(&rows);
 
     // 一个会话都没有（播放器全关着）不是错误：返回空快照，卡片显示「未在播放」。
     // 这里若返回 Err，上层会把会话管理器也丢掉重建，白白多一轮激活。
@@ -461,13 +511,55 @@ fn read_snapshot(
     })
 }
 
-/// 读一个会话的歌名 / 歌手，**绝不等异步结果**。
+/// 会话集合变了就在终端打一行，排查「某个浏览器 / 播放器看不到」时先看这里：
+/// 打印了名字说明枚举到了，问题在读属性或绑定；一行都没有说明系统那边压根没登记。
+/// 只在集合（AUMID、播放状态、有没有读到曲目）变化时打，歌名换了不会重复刷。
+fn note_sessions(rows: &[MusicSession]) {
+    static SEEN: Mutex<String> = Mutex::new(String::new());
+    let key = rows
+        .iter()
+        .map(|r| format!("{}/{}/{}", r.id, r.playing as u8, r.title.is_empty() as u8))
+        .collect::<Vec<_>>()
+        .join(",");
+    if let Ok(mut g) = SEEN.lock() {
+        if *g == key {
+            return;
+        }
+        *g = key;
+    }
+    if rows.is_empty() {
+        eprintln!("[music] 没有枚举到任何播放会话");
+        crate::desktop::log_launch("[music] 没有枚举到任何播放会话");
+        return;
+    }
+    let names: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            let mut s = format!("{}（{}）", r.app, r.id);
+            if r.playing {
+                s.push_str(" 播放中");
+            }
+            if r.title.is_empty() {
+                s.push_str(" 未取到曲目");
+            }
+            s
+        })
+        .collect();
+    let line = format!("会话 {} 个：{}", rows.len(), names.join("；"));
+    eprintln!("[music] {line}");
+    crate::desktop::log_launch(&format!("[music] {line}"));
+}
+
+/// 读一个会话的歌名 / 歌手，等结果但**有上限**。
 ///
-/// 以前这里用 `join()`，也就是无限等一个事件。只要某个会话的媒体属性回调不返回——
-/// 浏览器和 UWP 播放器最容易出现——整条音乐线程就永远卡在这里：卡片停在
-/// 「未在播放」，控制中心的播放器列表也不再刷新，看起来就像「浏览器不再被检测到」。
-/// 现在只取已经完成的结果（没完成时 `GetResults` 直接报错，不会阻塞），
-/// 没取到就先用这个会话上一次的歌名顶着，下一拍再取。
+/// 以前的 `join()` 是无限等一个事件：只要某个会话的媒体属性回调不返回——浏览器和
+/// UWP 播放器最容易出现——整条音乐线程就卡死在这里，卡片停在「未在播放」，
+/// 播放器列表也不再刷新。改成只取已完成结果后走另一个极端：属性是在对方进程里
+/// 现准备的，几乎不可能在我们 `GetResults` 的那一瞬间就绪，于是歌名一直是空的。
+/// 现在按 2ms 一档轮询状态，最多等 [`PROPS_WAIT`]；超时就先用这个会话上一次
+/// 读到的歌名顶着，下一拍再来。
+const PROPS_WAIT: Duration = Duration::from_millis(30);
+
 fn media_props(s: &GlobalSystemMediaTransportControlsSession, id: &str) -> (String, String) {
     let fallback = || -> (String, String) {
         META.lock()
@@ -482,6 +574,20 @@ fn media_props(s: &GlobalSystemMediaTransportControlsSession, id: &str) -> (Stri
     let Ok(op) = s.TryGetMediaPropertiesAsync() else {
         return fallback();
     };
+    let deadline = Instant::now() + PROPS_WAIT;
+    loop {
+        // WinRT 的枚举是「结构体 + 关联常量」，只能比相等，不能写进 match 的模式
+        match op.Status() {
+            Ok(st) if st == AsyncStatus::Completed => break,
+            // 出错 / 被取消就这一拍认了，别为它耗到上限
+            Ok(st) if st == AsyncStatus::Error || st == AsyncStatus::Canceled => return fallback(),
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            return fallback();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let Ok(p) = op.GetResults() else {
         return fallback();
     };
