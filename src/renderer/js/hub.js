@@ -151,7 +151,7 @@ const H = {
   musicSessions: [],
   music: null,
   /// 本地曲库：tracks 是后端扫出来的曲目，scanning 时列表可能还是上一轮的
-  musicLibrary: { tracks: [], scanning: false, error: '' },
+  musicLibrary: { tracks: [], scanning: false, error: '', locked: 0 },
   /// 歌词目录：folders 是配置里的目录，save 是默认保存目录，count 是索引到的 .lrc 数
   lyricDirs: { folders: [], save: '', count: 0, scanning: false },
   /// 歌词候选：null = 正在匹配；[] = 查完没有；对应 key 变了就重新拉
@@ -610,10 +610,11 @@ async function loadMusicLibrary() {
     H.musicLibrary = {
       tracks: Array.isArray(lib?.tracks) ? lib.tracks : [],
       scanning: !!lib?.scanning,
-      error: lib?.error || ''
+      error: lib?.error || '',
+      locked: Number(lib?.locked) || 0
     };
   } catch (e) {
-    H.musicLibrary = { tracks: [], scanning: false, error: String(e?.message || e) };
+    H.musicLibrary = { tracks: [], scanning: false, error: String(e?.message || e), locked: 0 };
   }
   if (H.view === 'music') renderMusic();
 }
@@ -799,6 +800,8 @@ function renderMusicLocal() {
   if (vnote) vnote.textContent = `${volEl && document.activeElement === volEl ? Number(volEl.value) : vol}%`;
 
   const tracks = Array.isArray(lib.tracks) ? lib.tracks : [];
+  // QQ 音乐 .mflac/.mgg 这类加密文件解不开，只报个数，免得让人以为文件夹漏扫了
+  const locked = Number(lib.locked) || 0;
   const tnote = $('#music-track-note');
   if (tnote) {
     tnote.textContent = lib.error
@@ -806,8 +809,10 @@ function renderMusicLocal() {
       : lib.scanning
         ? '扫描中…'
         : tracks.length
-          ? `${tracks.length} 首`
-          : '空';
+          ? `${tracks.length} 首${locked ? ` · ${locked} 首加密` : ''}`
+          : locked
+            ? '全是加密'
+            : '空';
   }
 
   const box = $('#music-tracks');
@@ -816,9 +821,11 @@ function renderMusicLocal() {
     box.innerHTML = `<div class="fav-empty">${
       lib.error
         ? `扫描失败：${esc(lib.error)}`
-        : folders.length
-          ? '这些文件夹里还没扫到能放的音频文件。'
-          : '先添加一个音乐文件夹，曲库会自动扫出来。'
+        : locked
+          ? `扫到 ${locked} 首 QQ 音乐的加密文件（.mflac / .mgg），密钥在服务端按账号下发，本地解不开。在 QQ 音乐里单曲购买后重新下载，得到的普通 flac / ogg 就能在这里播。`
+          : folders.length
+            ? '这些文件夹里还没扫到能放的音频文件。'
+            : '先添加一个音乐文件夹，曲库会自动扫出来。'
     }</div>`;
     return;
   }
@@ -837,6 +844,11 @@ function renderMusicLocal() {
   if (tracks.length > LIMIT) {
     rows.push(
       `<div class="fav-empty">还有 ${tracks.length - LIMIT} 首没列出来，列表太长会影响打开速度。</div>`
+    );
+  }
+  if (locked) {
+    rows.push(
+      `<div class="fav-empty">另有 ${locked} 首是 QQ 音乐的加密文件（.mflac / .mgg），密钥在服务端，解不开所以没列出来。在 QQ 音乐里单曲购买后重新下载，或先转成普通 flac / ogg。</div>`
     );
   }
   box.innerHTML = rows.join('');
@@ -2031,7 +2043,8 @@ function bindEvents() {
     H.musicLibrary = {
       tracks: Array.isArray(p.tracks) ? p.tracks : H.musicLibrary.tracks,
       scanning: !!p.scanning,
-      error: p.error || ''
+      error: p.error || '',
+      locked: Number(p.locked) || 0
     };
     if (H.view === 'music') renderMusic();
   });

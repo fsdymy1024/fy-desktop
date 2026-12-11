@@ -44,6 +44,8 @@ struct State {
     dur: i64,
     scanning: bool,
     error: String,
+    /// 扫到但解不开的加密文件数（QQ 音乐 .mflac/.mgg 之类），只用来在界面上说明原因
+    locked: usize,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -54,6 +56,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     dur: 0,
     scanning: false,
     error: String::new(),
+    locked: 0,
 });
 
 /// 播放线程的命令入口。首次 [`spawn`] 时装上。
@@ -111,7 +114,7 @@ pub fn rescan(app: &AppHandle) {
     let existing = library();
     let _ = app.emit(
         "music:library",
-        &serde_json::json!({ "scanning": true, "tracks": existing }),
+        &serde_json::json!({ "scanning": true, "tracks": existing, "locked": locked() }),
     );
 
     let folders = read_folders(app);
@@ -119,9 +122,10 @@ pub fn rescan(app: &AppHandle) {
     let _ = std::thread::Builder::new()
         .name("fy-player-scan".into())
         .spawn(move || {
-            let tracks = scan_folders(&folders);
+            let (tracks, locked) = scan_folders(&folders);
             if let Ok(mut st) = STATE.lock() {
                 st.tracks = tracks.clone();
+                st.locked = locked;
                 st.scanning = false;
             }
             // 交给播放线程：曲库换了，当前索引可能失效
@@ -130,7 +134,7 @@ pub fn rescan(app: &AppHandle) {
             }
             let _ = app2.emit(
                 "music:library",
-                &serde_json::json!({ "scanning": false, "tracks": tracks }),
+                &serde_json::json!({ "scanning": false, "tracks": tracks, "locked": locked }),
             );
         });
 }
@@ -138,6 +142,11 @@ pub fn rescan(app: &AppHandle) {
 /// 当前曲库（控制中心列表用）。
 pub fn library() -> Vec<Track> {
     STATE.lock().map(|g| g.tracks.clone()).unwrap_or_default()
+}
+
+/// 被跳过的加密文件数：曲库里没有它们，但界面上要说清楚为什么。
+pub fn locked() -> usize {
+    STATE.lock().map(|g| g.locked).unwrap_or(0)
 }
 
 /// 当前扫描状态与错误，给控制中心显示。
@@ -586,28 +595,54 @@ fn is_audio(path: &Path) -> bool {
     )
 }
 
-fn scan_folders(folders: &[String]) -> Vec<Track> {
+/// 国内音乐客户端下载的加密容器：QQ 音乐的 `.mflac` / `.mgg`、酷我的 `.tkm` / `.bkcmp3`。
+/// 后缀认得出来，但内容是加过密的——密钥按账号在服务端下发，文件里只留了歌名和歌曲 mid，
+/// `lofty` 读不出标签、`rodio` 也解不开。单独识别是为了在界面上说清楚「不是漏扫」，
+/// 而不是让它们悄无声息地消失。
+fn is_locked(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("mflac") | Some("mflac0") | Some("mflac2") | Some("mgg") | Some("mgg1")
+            | Some("mggl") | Some("qmc0") | Some("qmc2") | Some("qmc3") | Some("qmc4")
+            | Some("qmc6") | Some("qmc8") | Some("qmcflac") | Some("qmcogg") | Some("tkm")
+            | Some("bkcmp3") | Some("bkcflac")
+    )
+}
+
+/// 扫描结果：能放的曲目，以及被跳过的加密文件数。
+fn scan_folders(folders: &[String]) -> (Vec<Track>, usize) {
     use std::collections::BTreeSet;
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
+    let mut locked = 0usize;
     for folder in folders {
         for entry in walkdir::WalkDir::new(folder)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
         {
-            if !entry.file_type().is_file() || !is_audio(entry.path()) {
+            if !entry.file_type().is_file() {
                 continue;
             }
             let path = entry.path().to_string_lossy().to_string();
             if !seen.insert(path.clone()) {
                 continue; // 多个文件夹嵌套时去重
             }
+            if is_locked(entry.path()) {
+                locked += 1;
+                continue;
+            }
+            if !is_audio(entry.path()) {
+                continue;
+            }
             out.push(read_track(entry.path()));
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path)); // 稳定顺序，列表不随扫描次序跳
-    out
+    (out, locked)
 }
 
 fn read_track(path: &Path) -> Track {
@@ -636,5 +671,26 @@ fn read_track(path: &Path) -> Track {
         artist: artist.trim().to_string(),
         album: album.trim().to_string(),
         dur,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_extensions_are_recognized_case_insensitively() {
+        for p in ["a.mflac", "b.MGG", "c.mgg1", "d.qmcflac", "e.Mflac0", "f.qmc3"] {
+            assert!(is_locked(Path::new(p)), "{p} 应该被认成加密文件");
+            assert!(!is_audio(Path::new(p)), "{p} 不该进曲库");
+        }
+    }
+
+    #[test]
+    fn plain_audio_is_never_locked() {
+        for p in ["a.mp3", "b.FLAC", "c.ogg", "d.m4a", "e.wav", "f.aac"] {
+            assert!(!is_locked(Path::new(p)), "{p} 是普通音频");
+            assert!(is_audio(Path::new(p)), "{p} 应该能播");
+        }
     }
 }
