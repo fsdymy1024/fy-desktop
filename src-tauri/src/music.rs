@@ -511,25 +511,12 @@ fn read_snapshot(
     })
 }
 
-/// 会话集合变了就在终端打一行，排查「某个浏览器 / 播放器看不到」时先看这里：
+/// 会话集合变了就记一行，排查「某个浏览器 / 播放器看不到」时先看这里：
 /// 打印了名字说明枚举到了，问题在读属性或绑定；一行都没有说明系统那边压根没登记。
-/// 只在集合（AUMID、播放状态、有没有读到曲目）变化时打，歌名换了不会重复刷。
+/// 走 [`log_once`] 去重：属性这一拍读到了、下一拍超时，不该变成每秒一行。
 fn note_sessions(rows: &[MusicSession]) {
-    static SEEN: Mutex<String> = Mutex::new(String::new());
-    let key = rows
-        .iter()
-        .map(|r| format!("{}/{}/{}", r.id, r.playing as u8, r.title.is_empty() as u8))
-        .collect::<Vec<_>>()
-        .join(",");
-    if let Ok(mut g) = SEEN.lock() {
-        if *g == key {
-            return;
-        }
-        *g = key;
-    }
     if rows.is_empty() {
-        eprintln!("[music] 没有枚举到任何播放会话");
-        crate::desktop::log_launch("[music] 没有枚举到任何播放会话");
+        log_once("没有枚举到任何播放会话");
         return;
     }
     let names: Vec<String> = rows
@@ -545,9 +532,7 @@ fn note_sessions(rows: &[MusicSession]) {
             s
         })
         .collect();
-    let line = format!("会话 {} 个：{}", rows.len(), names.join("；"));
-    eprintln!("[music] {line}");
-    crate::desktop::log_launch(&format!("[music] {line}"));
+    log_once(&format!("会话 {} 个：{}", rows.len(), names.join("；")));
 }
 
 /// 读一个会话的歌名 / 歌手，等结果但**有上限**。
