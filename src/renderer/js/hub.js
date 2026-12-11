@@ -352,6 +352,13 @@ function setView(view) {
   if (view === 'weather') renderWeatherRegions();
   if (view === 'perf') renderPerf();
   if (view === 'system') loadSystem();
+  // 「关于」页一打开就该看到更新结论：启动时后台查过一次的结果已经在后端缓存里，
+  // 这里补取一次几乎不走网络；否则卡片会一直停在「启动时会自动检查」的占位文案，
+  // 桌面上明明已经提示过新版本，进到关于页却像什么都没发生。
+  if (view === 'about') {
+    if (H.update) renderUpdate(H.update);
+    else checkUpdate(true);
+  }
 }
 
 function chipsHtml() {
@@ -660,6 +667,7 @@ function renderGroups() {
 
 function renderAbout() {
   $('#ver').textContent = `v${H.version}`;
+  renderUpdate(H.update);
   renderSwitches();
 }
 
@@ -1273,6 +1281,20 @@ function bindEvents() {
     H.perf.metrics = e.payload || null;
     if (H.view === 'perf') renderPerf();
   });
+  // 启动后 10 秒的后台检查：桌面层收它弹 toast，这边收它把关于页的更新卡片点亮，
+  // 否则用户顺着 toast 打开关于页，看到的还是初始占位文案。
+  listen('update:available', (e) => {
+    const u = e.payload;
+    if (!u?.has_update) return;
+    H.update = u;
+    renderUpdate(u);
+  });
+
+  // 窗口隐藏时 WebView2 会挂起，上面那条事件可能根本没收着；窗口重新拿到焦点时
+  // 若还停在关于页且没查过，就补一次（后端有 30s 冷却，不会连着打 GitHub）。
+  window.addEventListener('focus', () => {
+    if (H.view === 'about' && !H.update) checkUpdate(true);
+  });
 }
 
 function hideHub() {
@@ -1690,38 +1712,58 @@ function sizeText(n) {
   return n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(2)} MB` : `${Math.round(n / 1024)} KB`;
 }
 
-async function checkUpdate() {
+/**
+ * 把一次检查结果画进关于页的更新卡片。
+ *
+ * 结果有三个来源：手动点「检查更新」、启动 10 秒后的后台检查（`update:available`）、
+ * 以及切到关于页时的补取。三条路都走这里，卡片才会和桌面上那条 toast 说同一件事。
+ */
+function renderUpdate(u) {
+  const btn = $('#btn-check');
+  const title = $('#upd-title');
+  const note = $('#upd-note');
+  if (!btn || !title || !note) return;
+
+  if (!u) {
+    title.textContent = '检查更新';
+    note.textContent = '启动时会自动检查（可在下面关掉）';
+    btn.textContent = '检查更新';
+    return;
+  }
+  if (u.error) {
+    title.textContent = '检查失败';
+    note.textContent = u.error;
+    btn.textContent = '重新检查';
+    return;
+  }
+  if (!u.has_update) {
+    title.textContent = `已是最新版本 v${u.latest || H.version}`;
+    note.textContent = u.published ? `发布于 ${u.published}` : '更新源里没有更新的版本';
+    btn.textContent = '重新检查';
+    return;
+  }
+  title.textContent = `发现新版本 v${u.latest}${u.published ? ` · ${u.published}` : ''}`;
+  note.textContent = plain(u.notes) || '可以下载并安装。';
+  btn.textContent = u.asset ? `下载并安装${u.size ? ` · ${sizeText(u.size)}` : ''}` : '打开发布页';
+}
+
+async function checkUpdate(quiet = false) {
   const btn = $('#btn-check');
   btn.disabled = true;
-  btn.textContent = '检查中…';
-  $('#upd-title').textContent = '正在连接 GitHub…';
-  $('#upd-note').textContent = '';
+  // quiet：进入关于页时的补取不算用户动作，就不把卡片先清成「正在连接…」再跳回来
+  if (!quiet) {
+    btn.textContent = '检查中…';
+    $('#upd-title').textContent = '正在连接 GitHub…';
+    $('#upd-note').textContent = '';
+  }
   try {
-    const u = await invoke('check_update');
-    if (u.error) {
-      H.update = null;
-      $('#upd-title').textContent = '检查失败';
-      $('#upd-note').textContent = u.error;
-      return;
-    }
-    if (!u.has_update) {
-      H.update = null;
-      $('#upd-title').textContent = `已是最新版本 v${u.latest || H.version}`;
-      $('#upd-note').textContent = u.published ? `发布于 ${u.published}` : '更新源里没有更新的版本';
-      return;
-    }
-    H.update = u;
-    $('#upd-title').textContent = `发现新版本 v${u.latest}${u.published ? ` · ${u.published}` : ''}`;
-    $('#upd-note').textContent = plain(u.notes) || '可以下载并安装。';
-    btn.textContent = u.asset ? `下载并安装${u.size ? ` · ${sizeText(u.size)}` : ''}` : '打开发布页';
+    H.update = await invoke('check_update');
   } catch (e) {
-    H.update = null;
-    $('#upd-title').textContent = '检查失败';
-    $('#upd-note').textContent = String(e?.message || e);
+    H.update = { error: String(e?.message || e) };
   } finally {
     btn.disabled = false;
-    if (!H.update?.has_update) btn.textContent = '检查更新';
   }
+  renderUpdate(H.update);
 }
 
 async function installUpdate() {
