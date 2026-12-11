@@ -6,7 +6,7 @@
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 提交约定见 [docs/versioning.md](docs/versioning.md)。
 
-## [Unreleased]
+## [2.0.0] - 2026-12-12
 
 音乐卡多了一个来源选项：除了接管 QQ音乐这类已经开着的播放器，也可以切到**内置播放器**，
 直接放本机音乐文件夹里的文件，不依赖任何第三方软件。
@@ -32,6 +32,11 @@
 - 新增命令 `set_music_mode` / `music_library` / `music_add_folder` / `music_remove_folder`
   / `music_rescan` / `music_play_index` / `music_set_volume`。
 - `rust-version` 抬到 1.89（rodio 0.23 要 1.87、lofty 0.26 要 1.89）。
+
+### 变更
+
+- **主版本跳到 2.0**：构建这条链路的工具链要求抬到 Rust 1.89，低于这个版本的 rustc 编不出来；
+  已经装好的应用不受影响。`Config` 只是新增了带默认值的字段，老配置文件照常读取，不需要迁移。
 
 ## [1.11.0] - 2026-12-11
 
