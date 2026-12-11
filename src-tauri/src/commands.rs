@@ -387,16 +387,20 @@ fn keep_backend_owned(target: &mut Config, cur: &Config) {
     target.weather = cur.weather.clone();
     target.weather_regions = cur.weather_regions.clone();
     target.launcher_favorites = cur.launcher_favorites.clone();
-    // 音乐：绑定、来源、曲库文件夹、音量、上次播到的那首都只有控制中心
-    // （或播放线程自己）会改，桌面那份回传的旧值一律不要
+    // 音乐：绑定、来源、曲库文件夹、音量、顺序、上次播到的那首、歌词目录与配色
+    // 都只有控制中心（或播放线程自己）会改，桌面那份回传的旧值一律不要
     target.music_source = cur.music_source.clone();
     target.music_mode = cur.music_mode.clone();
     target.music_folders = cur.music_folders.clone();
     target.music_volume = cur.music_volume;
+    target.music_order = cur.music_order.clone();
     target.music_last_path = cur.music_last_path.clone();
+    target.music_seeded = cur.music_seeded;
     target.lyric_now = cur.lyric_now.clone();
     target.lyric_side = cur.lyric_side.clone();
     target.lyric_picks = cur.lyric_picks.clone();
+    target.lyric_folders = cur.lyric_folders.clone();
+    target.lyric_save_dir = cur.lyric_save_dir.clone();
 }
 
 /// 前端整份回传配置。返回值是「后端最终采纳的那份」，前端拿它刷新自己的 `rev`。
