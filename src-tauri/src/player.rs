@@ -170,6 +170,8 @@ pub fn snapshot() -> Option<MusicSnapshot> {
         prev: !st.tracks.is_empty(),
         next: !st.tracks.is_empty(),
         lyric_id: crate::music::lyric_key(&t.title, &t.artist),
+        // 本地播放器的词同样可能来自歌词目录，具体来源由状态线程按索引补
+        lyric_src: String::new(),
         lyric: Vec::new(),
     })
 }

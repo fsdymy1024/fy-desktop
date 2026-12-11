@@ -156,7 +156,9 @@ const H = {
   lyricDirs: { folders: [], save: '', count: 0, scanning: false },
   /// 歌词候选：null = 正在匹配；[] = 查完没有；对应 key 变了就重新拉
   lyricCandidates: null,
-  lyricCandidateKey: ''
+  lyricCandidateKey: '',
+  /// 是否正处在「重新匹配」这一轮（文案不同，结果由事件补推）
+  lyricRefreshing: false
 };
 
 // 音乐页自动重拉列表的节流（毫秒时间戳）
@@ -976,13 +978,17 @@ async function loadLyricCandidates(force = false) {
   if (!force && H.lyricCandidateKey === key && H.lyricCandidates !== null) return;
   H.lyricCandidateKey = key;
   H.lyricCandidates = null;
+  H.lyricRefreshing = !!force;
   renderLyricCandidates();
   try {
     const list = await invoke('music_lyric_candidates', {
       title: H.music.title,
-      artist: H.music.artist || ''
+      artist: H.music.artist || '',
+      // 「重新匹配」让后端丢掉旧候选重搜：新的一批由 music:lyric-candidates 事件补推
+      refresh: !!force
     });
-    if (H.lyricCandidateKey === key) {
+    // 重搜是后台跑的，这里拿到的是空数组（「正在重新匹配」），别把它当成「没结果」
+    if (!force && H.lyricCandidateKey === key) {
       H.lyricCandidates = Array.isArray(list) ? list : [];
       renderLyricCandidates();
     }
@@ -1000,17 +1006,28 @@ function renderLyricCandidates() {
   const note = $('#lyric-match-note');
   const key = lyricSongKey(H.music);
   const pick = key ? (H.cfg?.lyric_picks?.[key] || '') : '';
-  if (note) note.textContent = pick ? '已手动选择' : '自动匹配';
+  // 现在到底在用哪一份：本地目录命中的文件优先于「手动 / 自动」
+  const local = key ? String(H.music?.lyric_src || '') : '';
+  if (note) {
+    note.textContent = local ? '本地歌词' : pick ? '已手动选择' : '自动匹配';
+    note.title = local
+      ? `当前用的是本地文件 ${local}.lrc，删掉它或改用在线候选才会替换`
+      : pick
+        ? '当前用的是你手动选的那一份'
+        : '当前用自动排序第一的那一份';
+  }
   if (!key) {
-    box.innerHTML = `<div class="fav-empty">播放一首歌后，这里会列出最匹配的三份歌词，选错可以直接切换。</div>`;
+    box.innerHTML = `<div class="fav-empty">播放一首歌后，这里会列出最匹配的五份歌词，选错可以直接切换。</div>`;
     return;
   }
   const refresh = `<button class="all-entry" data-act="lyric-candidates-refresh">
-    <span class="dotmark">↻</span><span class="nm">重新匹配<small>歌词不对时重新搜一遍</small></span>
-    <span class="tag">最多三份</span>
+    <span class="dotmark">↻</span><span class="nm">重新匹配<small>歌词不对就重搜一遍，结果换一批</small></span>
+    <span class="tag">最多五份</span>
   </button>`;
   if (H.lyricCandidates === null) {
-    box.innerHTML = `<div class="fav-empty">正在匹配歌词…</div>${refresh}`;
+    box.innerHTML = `<div class="fav-empty">${
+      H.lyricRefreshing ? '正在重新匹配，稍等一下…' : '正在匹配歌词…'
+    }</div>${refresh}`;
     return;
   }
   const list = H.lyricCandidates;
@@ -1018,18 +1035,22 @@ function renderLyricCandidates() {
     box.innerHTML = `<div class="fav-empty">没找到可用歌词，可以稍后重新匹配。</div>${refresh}`;
     return;
   }
-  const rows = [`<button class="all-entry ${pick ? '' : 'on'}" data-act="lyric-pick" data-id="">
-    <span class="dotmark">${pick ? '·' : '✓'}</span>
-    <span class="nm">自动匹配<small>按歌名和歌手挑最贴近的一首</small></span>
-    <span class="tag">推荐</span>
+  // 自动模式下真正在用的就是排第一的那份：把它标出来，用户才知道盒子里的词是哪来的
+  const autoId = !pick && !local ? list[0]?.id || '' : '';
+  const rows = [`<button class="all-entry ${pick || local ? '' : 'on'}" data-act="lyric-pick" data-id="">
+    <span class="dotmark">${pick || local ? '·' : '✓'}</span>
+    <span class="nm">自动匹配<small>按歌名和歌手挑最贴近的一首${
+      autoId ? `，正在用「${esc(list[0].title || '第一份')}」` : ''
+    }</small></span>
+    <span class="tag">${autoId ? '使用中' : '推荐'}</span>
   </button>`];
   list.forEach((c, i) => {
-    const on = pick === c.id;
+    const on = pick ? pick === c.id : c.id === autoId;
     const sub = [c.source_name, c.artist, c.album].filter(Boolean).join(' · ');
     rows.push(`<button class="all-entry ${on ? 'on' : ''}" data-act="lyric-pick" data-id="${esc(c.id)}">
       <span class="dotmark">${on ? '✓' : '·'}</span>
       <span class="nm">${esc(c.title || '未命名歌词')}<small>${esc(sub || c.source_name || '在线歌词')} · ${(c.lines || []).length} 行</small></span>
-      <span class="tag">候选 ${i + 1}</span>
+      <span class="tag">${on ? '使用中' : `候选 ${i + 1}`}</span>
     </button>`);
   });
   rows.push(refresh);
@@ -2021,6 +2042,7 @@ function bindEvents() {
     if (!key || p.id !== key) return;
     H.lyricCandidateKey = key;
     H.lyricCandidates = Array.isArray(p.candidates) ? p.candidates : [];
+    H.lyricRefreshing = false;
     if (H.view === 'music') renderLyricCandidates();
   });
   // 启动后 10 秒的后台检查：桌面层收它弹 toast，这边收它把关于页的更新卡片点亮，

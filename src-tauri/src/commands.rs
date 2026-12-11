@@ -1328,8 +1328,9 @@ pub fn music_lyric_candidates(
     app: AppHandle,
     title: String,
     artist: String,
+    refresh: Option<bool>,
 ) -> Vec<crate::music::LyricCandidate> {
-    crate::music::ensure_lyric_candidates(app, &title, &artist)
+    crate::music::ensure_lyric_candidates(app, &title, &artist, refresh.unwrap_or(false))
 }
 
 /// 手动切换歌词候选。`key` 是「歌名|歌手」，`candidate_id` 空 = 恢复自动匹配。

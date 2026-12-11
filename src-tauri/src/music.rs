@@ -71,6 +71,9 @@ pub struct MusicSnapshot {
     pub next: bool,
     /// 歌词归属（歌名|歌手）。跟上一拍相同说明还是同一首，前端别清屏重来
     pub lyric_id: String,
+    /// 当前歌词来自哪个本地 `.lrc`（只存文件名）；空 = 用的是在线那份。
+    /// 控制中心据此说清楚「现在用的是本地还是在线」，不必让用户猜。
+    pub lyric_src: String,
     /// 只在这一拍换了歌、或刚查到歌词时才带内容，平时是空数组
     pub lyric: Vec<LyricLine>,
 }
@@ -143,9 +146,26 @@ pub fn sessions() -> Vec<MusicSession> {
 
 /// 控制中心读候选歌词：缓存有就直接给，没有就起一次后台检索，
 /// 结果稍后通过 `music:lyric-candidates` 事件推过来。
-pub fn ensure_lyric_candidates(app: AppHandle, title: &str, artist: &str) -> Vec<LyricCandidate> {
+///
+/// `refresh` 是用户点了「重新匹配」：把这首歌的旧候选与旧正文都丢掉再搜一遍。
+/// 搜索结果按接口给的先后排，同一首歌两轮之间可能不一样，用户要的正是「换一批看看」。
+pub fn ensure_lyric_candidates(
+    app: AppHandle,
+    title: &str,
+    artist: &str,
+    refresh: bool,
+) -> Vec<LyricCandidate> {
     let id = lyric_key(title, artist);
     if id.is_empty() {
+        return Vec::new();
+    }
+    if refresh {
+        // 只重搜候选，不动正在显示的那份词：用户还没决定要换成哪一份，
+        // 先把候选换掉，选中的那条再由 `set_lyric_pick` 顶上（手动选择优先于本地文件）。
+        if let Ok(mut g) = LYRIC_CANDIDATES.lock() {
+            g.retain(|(k, _)| k != &id);
+        }
+        refetch_candidates(app, id, title.to_string(), artist.to_string());
         return Vec::new();
     }
     if let Some(v) = candidates_cached(&id) {
@@ -280,6 +300,9 @@ fn status_loop(app: AppHandle) {
         // 换歌：命中缓存直接带上，否则先空着并起一个后台请求。歌词只推这一次，
         // 之后每拍的 `music` 事件里正文是空的，别让几十行歌词跟着 600ms 心跳反复搬。
         let lyric_id = snap.lyric_id.clone();
+        // 快照每拍都是从零拼的，来源每拍都得重新问一次（缓存命中时也算数）
+        let picked = pick_of(&app, &lyric_id);
+        snap.lyric_src = if picked.is_empty() { local_name(&lyric_id) } else { String::new() };
         let mut with_lyric = false;
         // 歌词目录改过：强制把当前这首歌当成「换歌」重新解析一遍
         if LYRIC_RELOAD.swap(false, Ordering::SeqCst) {
@@ -290,19 +313,22 @@ fn status_loop(app: AppHandle) {
             with_lyric = true;
             snap.lyric = lyric_cached(&lyric_id).unwrap_or_default();
             if snap.lyric.is_empty() && !lyric_id.is_empty() {
-                // 先看本地歌词目录，命中就不联网；没命中再走在线匹配
-                match crate::lrc_dir::find(&snap.title, &snap.artist) {
-                    Some((path, lines)) => {
+                // 手动选过在线那份就按用户的选择来，本地目录里有同名文件也先让开；
+                // 没选过才先看本地目录，命中就不联网，没命中再走在线匹配。
+                if picked.is_empty() {
+                    if let Some((path, lines)) = crate::lrc_dir::find(&snap.title, &snap.artist) {
                         lyric_store(&lyric_id, lines.clone());
                         local_mark(&lyric_id, path);
                         snap.lyric = lines;
                     }
-                    None => fetch_lyric(
+                }
+                if snap.lyric.is_empty() {
+                    fetch_lyric(
                         app.clone(),
                         lyric_id.clone(),
                         snap.title.clone(),
                         snap.artist.clone(),
-                    ),
+                    );
                 }
             }
         }
@@ -507,6 +533,8 @@ fn read_snapshot(
         prev,
         next,
         lyric_id: lyric_key(&row.title, &row.artist),
+        // 来源由状态线程每拍按索引补上，这里不知道
+        lyric_src: String::new(),
         lyric: Vec::new(),
     })
 }
@@ -765,6 +793,28 @@ fn local_mark(id: &str, path: PathBuf) {
     }
 }
 
+/// 这首歌手动选过哪份歌词（`LyricCandidate.id`）；空 = 自动。
+fn pick_of(app: &AppHandle, id: &str) -> String {
+    if id.is_empty() {
+        return String::new();
+    }
+    app.try_state::<crate::state::AppState>()
+        .map(|s| s.config().lyric_picks.get(id).cloned().unwrap_or_default())
+        .unwrap_or_default()
+}
+
+/// 当前歌词若来自本地 `.lrc`，给出文件名（不含扩展名）；空 = 不是本地来的。
+fn local_name(id: &str) -> String {
+    let Ok(g) = LYRIC_LOCAL.lock() else {
+        return String::new();
+    };
+    g.iter()
+        .find(|(k, _)| k == id)
+        .and_then(|(_, p)| p.file_stem())
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
 /// 当前歌词在本地的来源文件（保存歌词时判断是不是已经有了）。
 pub fn lyric_origin(id: &str) -> Option<PathBuf> {
     let g = LYRIC_LOCAL.lock().ok()?;
@@ -881,6 +931,34 @@ fn fetch_lyric(app: AppHandle, id: String, title: String, artist: String) {
     });
 }
 
+/// 只重搜候选、不动正在显示的那份词。
+///
+/// 「重新匹配」要的是「换一批给我挑」：当前这版可能正是用户嫌错的那份，
+/// 但在他选之前不该替他把卡片上的歌词换掉——尤其本地目录命中的情况。
+fn refetch_candidates(app: AppHandle, id: String, title: String, artist: String) {
+    if id.is_empty() || title.trim().is_empty() {
+        return;
+    }
+    {
+        let Ok(mut busy) = LYRIC_BUSY.lock() else { return };
+        if busy.iter().any(|x| x == &id) {
+            return; // 已经有一轮在搜，等它把结果推回去
+        }
+        busy.push(id.clone());
+    }
+    std::thread::spawn(move || {
+        let candidates = search_lyric_candidates(&title, &artist);
+        if let Ok(mut busy) = LYRIC_BUSY.lock() {
+            busy.retain(|x| x != &id);
+        }
+        candidates_store(&id, candidates.clone());
+        let _ = app.emit(
+            "music:lyric-candidates",
+            &serde_json::json!({ "id": id, "candidates": candidates }),
+        );
+    });
+}
+
 /// 搜索结果在取 LRC 之前的中间形态，rank 是搜索返回的先后。
 #[derive(Clone)]
 struct RawCandidate {
@@ -894,13 +972,18 @@ struct RawCandidate {
 }
 
 /// 歌名/歌手越贴近正在播的曲目分越高；同分时搜索靠前、网易云略优先。
+///
+/// 括号里的版本说明（`(Live)` / `【伴奏】` / `[Remastered]`）先剥掉再比：
+/// 播放器报的是「晴天」，搜索结果常是「晴天 (Live)」，只比原串会直接判成不匹配。
 fn candidate_score(title: &str, artist: &str, c: &RawCandidate) -> i32 {
     let want_title = normalize(title);
     let got_title = normalize(&c.title);
+    let want_bare = bare_title(title);
+    let got_bare = bare_title(&c.title);
     let want_artist = normalize(artist);
     let got_artist = normalize(&c.artist);
     let mut score = 0;
-    if got_title == want_title {
+    if got_title == want_title || (!want_bare.is_empty() && got_bare == want_bare) {
         score += 8;
     } else if !want_title.is_empty()
         && (got_title.contains(&want_title) || want_title.contains(&got_title))
@@ -912,6 +995,12 @@ fn candidate_score(title: &str, artist: &str, c: &RawCandidate) -> i32 {
             score += 6;
         } else if got_artist.contains(&want_artist) || want_artist.contains(&got_artist) {
             score += 3;
+        } else if got_artist.is_empty() {
+            // 条目没写歌手，至少不算「明确是别人唱的」
+            score -= 2;
+        } else {
+            // 同名不同人（翻唱、同名曲）是错词的主要来源，压一压
+            score -= 4;
         }
     }
     score -= c.rank.min(5) as i32;
@@ -921,11 +1010,26 @@ fn candidate_score(title: &str, artist: &str, c: &RawCandidate) -> i32 {
     score
 }
 
-/// 网易云：搜索接口公开，一次拿五条歌，再由调用方取前几条的 LRC。
+/// 剥掉方括号 / 圆括号里的内容再归一化：`晴天 (Live)` → `晴天`。
+fn bare_title(s: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '(' | '（' | '[' | '【' | '〔' | '《' => depth += 1,
+            ')' | '）' | ']' | '】' | '〕' | '》' => depth = (depth - 1).max(0),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    normalize(&out)
+}
+
+/// 网易云：搜索接口公开，一次拿八条歌，再由调用方取前几条的 LRC。
 fn netease_candidates(title: &str, artist: &str) -> Vec<RawCandidate> {
     let q = enc(&format!("{title} {artist}"));
     let url = format!(
-        "https://music.163.com/api/search/get/web?csrf_token=&s={q}&type=1&offset=0&total=true&limit=5"
+        "https://music.163.com/api/search/get/web?csrf_token=&s={q}&type=1&offset=0&total=true&limit=8"
     );
     let Some(json) = http_json(&url, "https://music.163.com/") else {
         return Vec::new();
@@ -935,7 +1039,7 @@ fn netease_candidates(title: &str, artist: &str) -> Vec<RawCandidate> {
     };
     songs
         .iter()
-        .take(5)
+        .take(8)
         .enumerate()
         .filter_map(|(rank, s)| {
             let song_id = s.get("id")?.as_i64()?;
@@ -972,7 +1076,7 @@ fn netease_candidates(title: &str, artist: &str) -> Vec<RawCandidate> {
 fn qq_candidates(title: &str, artist: &str) -> Vec<RawCandidate> {
     let q = enc(&format!("{title} {artist}"));
     let url =
-        format!("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w={q}&format=json&n=5&p=1&cr=1");
+        format!("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w={q}&format=json&n=8&p=1&cr=1");
     let Some(json) = http_json(&url, "https://y.qq.com/") else {
         return Vec::new();
     };
@@ -980,7 +1084,7 @@ fn qq_candidates(title: &str, artist: &str) -> Vec<RawCandidate> {
         return Vec::new();
     };
     list.iter()
-        .take(5)
+        .take(8)
         .enumerate()
         .filter_map(|(rank, s)| {
             let mid = s.get("songmid")?.as_str()?;
@@ -1042,7 +1146,10 @@ fn candidate_lines(c: &RawCandidate) -> Vec<LyricLine> {
     parse_lrc(&unescape_entities(text))
 }
 
-/// 两家搜索结果合并、去重、打分，最多返回三条带正文的候选。
+/// 两家搜索结果合并、去重、打分，最多返回五条带正文的候选。
+///
+/// 五条而不是三条：同名不同版本（Live、翻唱、伴奏）很常见，三份经常不够用户挑；
+/// 取 LRC 是逐条联网，所以上限压在八条、凑够五条就停。
 fn search_lyric_candidates(title: &str, artist: &str) -> Vec<LyricCandidate> {
     let mut raw = netease_candidates(title, artist);
     raw.extend(qq_candidates(title, artist));
@@ -1056,8 +1163,8 @@ fn search_lyric_candidates(title: &str, artist: &str) -> Vec<LyricCandidate> {
     });
 
     let mut out = Vec::new();
-    // 最多试六条：前三条没歌词时还有替补，但不至于为这首歌唱十几次网络请求
-    for c in raw.into_iter().take(6) {
+    // 最多试八条：前五条没歌词时还有替补，但不至于为这首歌唱十几次网络请求
+    for c in raw.into_iter().take(8) {
         let lines = candidate_lines(&c);
         if lines.is_empty() {
             continue;
@@ -1071,7 +1178,7 @@ fn search_lyric_candidates(title: &str, artist: &str) -> Vec<LyricCandidate> {
             album: c.album,
             lines,
         });
-        if out.len() >= 3 {
+        if out.len() >= 5 {
             break;
         }
     }
@@ -1432,6 +1539,35 @@ mod tests {
     #[test]
     fn lrc_ignores_timestamp_only_lines() {
         assert!(parse_lrc("[00:01.00]\n[00:02.00]  \n").is_empty());
+    }
+
+    #[test]
+    fn bare_title_drops_version_notes() {
+        assert_eq!(bare_title("晴天 (Live)"), "晴天");
+        assert_eq!(bare_title("晴天【伴奏】"), "晴天");
+        assert_eq!(bare_title("晴天 [Remastered]"), "晴天");
+        // 括号外还有字：括号里的内容整段丢掉，不把前后粘成一个词
+        assert_eq!(bare_title("晴天（前奏）晴天"), "晴天晴天");
+    }
+
+    #[test]
+    fn score_prefers_same_artist_and_punishes_other_singer() {
+        let mk = |title: &str, artist: &str, rank: usize| RawCandidate {
+            id: format!("{title}-{artist}"),
+            source: "qq",
+            source_name: "QQ音乐",
+            title: title.into(),
+            artist: artist.into(),
+            album: String::new(),
+            rank,
+        };
+        // 同名不同人排得更靠前（rank 0），也不该赢过歌手对得上的那条
+        let other = mk("晴天", "张三", 0);
+        let same = mk("晴天", "周杰伦", 2);
+        assert!(candidate_score("晴天", "周杰伦", &same) > candidate_score("晴天", "周杰伦", &other));
+        // 带版本说明的同一首歌仍按「歌名一致」算，不至于掉到 4 分那档
+        let live = mk("晴天 (Live)", "周杰伦", 1);
+        assert!(candidate_score("晴天", "周杰伦", &live) > candidate_score("晴天", "周杰伦", &other));
     }
 
     #[test]
