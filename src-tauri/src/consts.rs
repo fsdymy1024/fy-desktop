@@ -25,6 +25,8 @@ pub const METRICS_INTERVAL: Duration = Duration::from_secs(1);
 /// 每 N 个指标心跳刷一次磁盘（读盘有开销）
 pub const DISK_REFRESH_TICKS: u32 = 15;
 pub const LATENCY_INTERVAL: Duration = Duration::from_secs(5);
+/// 音乐卡的播放状态轮询。点播放/暂停会立刻唤醒，不等这个周期
+pub const MUSIC_INTERVAL: Duration = Duration::from_millis(600);
 /// netsh 开销大，Wi-Fi 信息按这个周期复用
 pub const WIFI_CACHE_TTL: Duration = Duration::from_secs(12);
 /// 所有 HTTP 请求的默认超时

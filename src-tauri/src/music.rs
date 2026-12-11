@@ -1,0 +1,1314 @@
+//! 音乐桌面组件的数据源。
+//!
+//! 三件事各自独立，互不阻塞：
+//!
+//! - **播放状态**：Windows 的 SMTC（`GlobalSystemMediaTransportControlsSessionManager`）。
+//!   QQ音乐、网易云音乐、酷狗、Spotify、系统播放器、浏览器都实现了它，所以
+//!   「绑定哪个播放器」就是「盯哪个会话」，不必给每家播放器写驱动，也不必读它们的
+//!   私有内存。播放/暂停/上一首/下一首/拖动进度也走同一套接口。
+//! - **音频电平**：WASAPI 回环（loopback）抓系统正在播放的声音，算低/中/高三段
+//!   能量，给卡片顶部的音符用。走共享模式的默认渲染设备，不需要管理员权限，
+//!   也不改变音量。
+//! - **歌词**：按「歌名 + 歌手」搜网易云与 QQ音乐，合并成最多三条候选；
+//!   自动按贴合度选一条，用户也能在控制中心改选并持久化。结果按歌名缓存，
+//!   下一遍同一首歌不再联网。
+//!
+//! 采集全在后台线程，结果通过 `music` / `music:level` / `music:lyric` /
+//! `music:lyric-candidates` 事件推给前端。
+//! 桌面上没有音乐卡时状态线程降频、电平线程直接停掉——不抓音频、不占设备。
+
+use serde::Serialize;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession,
+    GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+};
+
+/* ---------------------------- 对前端的数据 ---------------------------- */
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct LyricLine {
+    /// 这一行开始的时间（毫秒，从整首开头算）
+    pub t: i64,
+    pub s: String,
+}
+
+/// 控制中心里一首歌的候选歌词。用户选中的 `id` 写进配置，
+/// 下次同一首歌直接按这个 id 取正文，不再依赖自动打分。
+#[derive(Debug, Clone, Serialize)]
+pub struct LyricCandidate {
+    /// `netease:<song id>` / `qq:<songmid>`
+    pub id: String,
+    pub source: String,
+    pub source_name: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub lines: Vec<LyricLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct MusicSnapshot {
+    /// 会话的 AUMID / 可执行文件路径，用于「绑定」与识别
+    pub source: String,
+    /// 给人看的播放器名（QQ音乐 / 网易云音乐 / …）
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub playing: bool,
+    /// 当前进度与总长（毫秒）
+    pub pos: i64,
+    pub dur: i64,
+    pub prev: bool,
+    pub next: bool,
+    /// 歌词归属（歌名|歌手）。跟上一拍相同说明还是同一首，前端别清屏重来
+    pub lyric_id: String,
+    /// 只在这一拍换了歌、或刚查到歌词时才带内容，平时是空数组
+    pub lyric: Vec<LyricLine>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MusicSession {
+    pub id: String,
+    pub app: String,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Default)]
+pub struct Level {
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+}
+
+/* ------------------------------ 进程内状态 ------------------------------ */
+
+/// 最近一份完整快照（含歌词）。卡片挂载时先用它填一屏，不必等下一拍广播。
+static LAST: Mutex<Option<MusicSnapshot>> = Mutex::new(None);
+/// 最近一次枚举到的会话，控制中心的绑定页直接读它
+static SESSIONS: Mutex<Vec<MusicSession>> = Mutex::new(Vec::new());
+/// 待执行的播放控制。命令只入队，统一在状态线程里调 WinRT——
+/// SMTC 对象始终待在一个线程里，不用管 COM 套间
+static QUEUE: Mutex<Vec<Action>> = Mutex::new(Vec::new());
+/// 入队后立刻唤醒状态线程，别让「点暂停」等满一个轮询周期
+static WAKE: Mutex<()> = Mutex::new(());
+static WAKE_CV: Condvar = Condvar::new();
+/// 歌词缓存与「正在查」的记录，避免连着几拍重复请求同一首歌
+static LYRIC_CACHE: Mutex<Vec<(String, Vec<LyricLine>)>> = Mutex::new(Vec::new());
+static LYRIC_BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// 一首歌最多三条候选，和用户选中的 id 一起缓存；选错时切换不用重新联网
+static LYRIC_CANDIDATES: Mutex<Vec<(String, Vec<LyricCandidate>)>> = Mutex::new(Vec::new());
+
+/// 歌词缓存上限：一首歌几十行，32 首足够来回切，也不至于常驻太多内存
+const LYRIC_CACHE_MAX: usize = 32;
+/// 候选比正文大，少留几首；控制中心只看最近听过的歌
+const LYRIC_CANDIDATES_MAX: usize = 12;
+
+#[derive(Debug, Clone, Copy)]
+pub enum Action {
+    Toggle,
+    Next,
+    Prev,
+    Seek(i64),
+    /// 只把状态线程叫醒重读一次（换绑播放器后用），不碰播放器
+    Refresh,
+}
+
+/* ------------------------------- 对外接口 ------------------------------- */
+
+pub fn snapshot() -> Option<MusicSnapshot> {
+    LAST.lock().ok()?.clone()
+}
+
+pub fn sessions() -> Vec<MusicSession> {
+    SESSIONS.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+/// 控制中心读候选歌词：缓存有就直接给，没有就起一次后台检索，
+/// 结果稍后通过 `music:lyric-candidates` 事件推过来。
+pub fn ensure_lyric_candidates(app: AppHandle, title: &str, artist: &str) -> Vec<LyricCandidate> {
+    let id = lyric_key(title, artist);
+    if id.is_empty() {
+        return Vec::new();
+    }
+    if let Some(v) = candidates_cached(&id) {
+        return v;
+    }
+    fetch_lyric(app, id, title.to_string(), artist.to_string());
+    Vec::new()
+}
+
+/// 只取已缓存的候选，不触发网络。
+pub fn lyric_candidates(title: &str, artist: &str) -> Vec<LyricCandidate> {
+    candidates_cached(&lyric_key(title, artist)).unwrap_or_default()
+}
+
+/// 应用用户选中的候选；空 id = 恢复自动（用排序第一的那条）。
+pub fn apply_lyric_pick(key: &str, candidate_id: &str) -> Option<Vec<LyricLine>> {
+    let list = candidates_cached(key)?;
+    let hit = if candidate_id.is_empty() {
+        list.first()
+    } else {
+        list.iter()
+            .find(|c| c.id == candidate_id)
+            .or_else(|| list.first())
+    }?;
+    let lines = hit.lines.clone();
+    lyric_store(key, lines.clone());
+    if let Ok(mut g) = LAST.lock() {
+        if let Some(s) = g.as_mut() {
+            if s.lyric_id == key {
+                s.lyric = lines.clone();
+            }
+        }
+    }
+    Some(lines)
+}
+
+pub fn request(action: Action) {
+    if let Ok(mut q) = QUEUE.lock() {
+        q.push(action);
+    }
+    WAKE_CV.notify_all();
+}
+
+pub fn spawn(app: AppHandle) {
+    let a = app.clone();
+    std::thread::Builder::new()
+        .name("music-status".into())
+        .spawn(move || status_loop(a))
+        .ok();
+    std::thread::Builder::new()
+        .name("music-level".into())
+        .spawn(move || level_loop(app))
+        .ok();
+}
+
+/* ------------------------------ 播放状态线程 ------------------------------ */
+
+fn status_loop(app: AppHandle) {
+    let mut manager: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
+    let mut last_lyric_id = String::new();
+    let mut last_pos_emit = Instant::now() - Duration::from_secs(1);
+
+    while !crate::is_shutting_down() {
+        let wanted = music_widget_on(&app);
+        // 没有音乐卡时仍然低频枚举：控制中心的「音乐控制」页要能看到播放器列表
+        let tick = if wanted {
+            crate::consts::MUSIC_INTERVAL
+        } else {
+            Duration::from_millis(1500)
+        };
+
+        drain_actions(&mut manager, &app);
+
+        if manager.is_none() {
+            manager = request_manager();
+        }
+
+        let prefer = prefer_source(&app);
+        let mut snap = MusicSnapshot::default();
+        if let Some(m) = manager.as_ref() {
+            match read_snapshot(m, &prefer) {
+                Ok(s) => snap = s,
+                Err(e) => {
+                    // 会话管理器偶尔会在播放器重开时失效：丢掉重建
+                    eprintln!("[music] 读取播放状态失败：{e}");
+                    manager = None;
+                }
+            }
+        }
+
+        // 换歌：命中缓存直接带上，否则先空着并起一个后台请求。歌词只推这一次，
+        // 之后每拍的 `music` 事件里正文是空的，别让几十行歌词跟着 600ms 心跳反复搬。
+        let lyric_id = snap.lyric_id.clone();
+        let mut with_lyric = false;
+        if lyric_id != last_lyric_id {
+            last_lyric_id = lyric_id.clone();
+            with_lyric = true;
+            snap.lyric = lyric_cached(&lyric_id).unwrap_or_default();
+            if snap.lyric.is_empty() && !lyric_id.is_empty() {
+                fetch_lyric(app.clone(), lyric_id.clone(), snap.title.clone(), snap.artist.clone());
+            }
+        }
+
+        let changed = {
+            let prev = LAST.lock().ok().and_then(|g| g.clone());
+            match prev {
+                None => true,
+                Some(p) => {
+                    p.source != snap.source
+                        || p.title != snap.title
+                        || p.artist != snap.artist
+                        || p.playing != snap.playing
+                        || p.dur != snap.dur
+                        || (p.pos - snap.pos).abs() > 900
+                        || last_pos_emit.elapsed() > Duration::from_secs(1)
+                }
+            }
+        };
+
+        if changed {
+            last_pos_emit = Instant::now();
+            if let Ok(mut g) = LAST.lock() {
+                *g = Some(snap.clone());
+            }
+            if wanted || hub_open(&app) {
+                let mut out = snap.clone();
+                if !with_lyric {
+                    out.lyric.clear();
+                }
+                let _ = app.emit("music", &out);
+            }
+        }
+
+        wait_tick(tick);
+    }
+}
+
+/// 睡到下一拍，但控制请求一来就提前醒。
+fn wait_tick(tick: Duration) {
+    if let Ok(g) = WAKE.lock() {
+        let _ = WAKE_CV.wait_timeout(g, tick);
+    }
+}
+
+/// 把排队的控制请求交给 WinRT。找不到会话时静默丢弃——按钮本来就该是禁用的，
+/// 能点到这里通常只是「刚关掉播放器」。
+fn drain_actions(manager: &mut Option<GlobalSystemMediaTransportControlsSessionManager>, app: &AppHandle) {
+    let acts: Vec<Action> = match QUEUE.lock() {
+        Ok(mut q) if !q.is_empty() => std::mem::take(&mut *q),
+        _ => return,
+    };
+    if manager.is_none() {
+        *manager = request_manager();
+    }
+    let Some(m) = manager.as_ref() else { return };
+    let prefer = prefer_source(app);
+    let Ok(session) = pick_session(m, &prefer) else { return };
+    for a in acts {
+        let r = match a {
+            Action::Toggle => session.TryTogglePlayPauseAsync().and_then(|o| o.join()).map(|_| ()),
+            Action::Next => session.TrySkipNextAsync().and_then(|o| o.join()).map(|_| ()),
+            Action::Prev => session.TrySkipPreviousAsync().and_then(|o| o.join()).map(|_| ()),
+            // 前端按「相对曲首」给毫秒，SMTC 要的是时间线上的绝对刻度。
+            // 多数播放器 StartTime=0 正好相等，但有的从非零起点报进度，
+            // 不补上就会跳到曲首附近（看起来像点了没反应）。
+            Action::Seek(ms) => {
+                let start = session
+                    .GetTimelineProperties()
+                    .ok()
+                    .and_then(|t| t.StartTime().ok())
+                    .map(|v| v.Duration)
+                    .unwrap_or(0);
+                let target = start.saturating_add(ms.max(0).saturating_mul(10_000));
+                let accepted = session
+                    .TryChangePlaybackPositionAsync(target)
+                    .and_then(|o| o.join())
+                    .unwrap_or(false);
+                // 播放器可以选择不支持拖进度：把这个结果告诉前端，好立刻回弹并提示
+                let _ = app.emit(
+                    "music:seek-result",
+                    &serde_json::json!({ "ok": accepted, "pos": ms }),
+                );
+                if !accepted {
+                    eprintln!("[music] 播放器拒绝了进度跳转：{ms}ms");
+                }
+                Ok(())
+            }
+            Action::Refresh => windows::core::Result::Ok(()),
+        };
+        if let Err(e) = r {
+            eprintln!("[music] 播放控制失败：{e}");
+        }
+    }
+    // 这里**不**更新 LAST：状态线程紧接着会重读一次并和自己的上一拍比对，
+    // 提前写进去会让「刚点了暂停」这一刻被判成「没变化」，前端要等一秒才看到。
+}
+
+fn request_manager() -> Option<GlobalSystemMediaTransportControlsSessionManager> {
+    match GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|o| o.join()) {
+        Ok(m) => Some(m),
+        Err(e) => {
+            eprintln!("[music] SMTC 会话管理器不可用：{e}");
+            None
+        }
+    }
+}
+
+/// 枚举全部会话 → 按绑定挑一个 → 读出这一拍的状态。
+fn read_snapshot(
+    m: &GlobalSystemMediaTransportControlsSessionManager,
+    prefer: &str,
+) -> Result<MusicSnapshot, String> {
+    let list: Vec<GlobalSystemMediaTransportControlsSession> = enumerate(m)?;
+    let mut rows = Vec::with_capacity(list.len());
+    for s in &list {
+        let id = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+        let playing = status_of(s) == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+        let (title, artist) = match s.TryGetMediaPropertiesAsync().and_then(|o| o.join()) {
+            Ok(p) => (
+                p.Title().map(|h| h.to_string()).unwrap_or_default(),
+                p.Artist().map(|h| h.to_string()).unwrap_or_default(),
+            ),
+            Err(_) => (String::new(), String::new()),
+        };
+        rows.push(MusicSession {
+            app: app_name(&id),
+            id,
+            playing,
+            title,
+            artist,
+        });
+    }
+    if let Ok(mut g) = SESSIONS.lock() {
+        *g = rows.clone();
+    }
+
+    // 一个会话都没有（播放器全关着）不是错误：返回空快照，卡片显示「未在播放」。
+    // 这里若返回 Err，上层会把会话管理器也丢掉重建，白白多一轮激活。
+    let Some(idx) = choose(&rows, prefer) else {
+        return Ok(MusicSnapshot::default());
+    };
+    let s = &list[idx];
+    let row = &rows[idx];
+
+    let playback = s.GetPlaybackInfo().map_err(|e| e.to_string())?;
+    let playing = playback
+        .PlaybackStatus()
+        .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        .unwrap_or(false);
+    let (prev, next) = match playback.Controls() {
+        Ok(c) => (
+            c.IsPreviousEnabled().unwrap_or(false),
+            c.IsNextEnabled().unwrap_or(false),
+        ),
+        Err(_) => (false, false),
+    };
+
+    let (mut pos, mut dur) = (0i64, 0i64);
+    if let Ok(t) = s.GetTimelineProperties() {
+        let start = t.StartTime().map(|v| v.Duration).unwrap_or(0);
+        let end = t.EndTime().map(|v| v.Duration).unwrap_or(0);
+        let cur = t.Position().map(|v| v.Duration).unwrap_or(0);
+        pos = ((cur - start).max(0) / 10_000) as i64;
+        dur = ((end - start).max(0) / 10_000) as i64;
+    }
+
+    Ok(MusicSnapshot {
+        source: row.id.clone(),
+        app: row.app.clone(),
+        title: row.title.clone(),
+        artist: row.artist.clone(),
+        album: String::new(),
+        playing,
+        pos,
+        dur,
+        prev,
+        next,
+        lyric_id: lyric_key(&row.title, &row.artist),
+        lyric: Vec::new(),
+    })
+}
+
+/// 只按「谁在放、是不是音乐播放器」挑一个会话，供播放控制用。
+/// 不读曲目信息：这条路径要在点按钮后立刻执行，别为了一次暂停去拉全部元数据。
+fn pick_session(
+    m: &GlobalSystemMediaTransportControlsSessionManager,
+    prefer: &str,
+) -> Result<GlobalSystemMediaTransportControlsSession, String> {
+    let list = enumerate(m)?;
+    let rows: Vec<MusicSession> = list
+        .iter()
+        .map(|s| {
+            let id = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+            MusicSession {
+                app: app_name(&id),
+                playing: status_of(s) == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
+                id,
+                title: String::new(),
+                artist: String::new(),
+            }
+        })
+        .collect();
+    let idx = choose(&rows, prefer).ok_or_else(|| "没有可用的播放会话".to_string())?;
+    Ok(list[idx].clone())
+}
+
+fn prefer_source(app: &AppHandle) -> String {
+    app.try_state::<crate::state::AppState>()
+        .map(|s| s.config().music_source)
+        .unwrap_or_default()
+}
+
+fn enumerate(
+    m: &GlobalSystemMediaTransportControlsSessionManager,
+) -> Result<Vec<GlobalSystemMediaTransportControlsSession>, String> {
+    let list = m.GetSessions().map_err(|e| e.to_string())?;
+    let n = list.Size().map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        if let Ok(s) = list.GetAt(i) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+fn status_of(s: &GlobalSystemMediaTransportControlsSession) -> GlobalSystemMediaTransportControlsSessionPlaybackStatus {
+    s.GetPlaybackInfo()
+        .and_then(|p| p.PlaybackStatus())
+        .unwrap_or(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Closed)
+}
+
+/// 挑会话：绑定了就只认那一个（按 AUMID 精确匹配，其次按关键字包含，
+/// 比如绑定串里只写了 `cloudmusic`）；没绑定就自动挑。
+fn choose(rows: &[MusicSession], prefer: &str) -> Option<usize> {
+    if rows.is_empty() {
+        return None;
+    }
+    let p = prefer.trim().to_ascii_lowercase();
+    if !p.is_empty() {
+        if let Some(i) = rows.iter().position(|r| r.id.to_ascii_lowercase() == p) {
+            return Some(i);
+        }
+        if let Some(i) = rows.iter().position(|r| r.id.to_ascii_lowercase().contains(&p)) {
+            return Some(i);
+        }
+        // 绑定的播放器已经退出：落回自动，别让卡片一直空着
+    }
+    // 自动：正在放的最优先；同样播放状态时，认识的音乐播放器优先于浏览器之类
+    let mut best: Option<(i32, usize)> = None;
+    for (i, r) in rows.iter().enumerate() {
+        let score = (r.playing as i32) * 4 + (is_music_app(&r.id) as i32) * 2;
+        if best.map(|(s, _)| score > s).unwrap_or(true) {
+            best = Some((score, i));
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
+/// 「这是音乐播放器，不是网页 / 视频」——自动匹配时给它加分。
+fn is_music_app(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    [
+        "qqmusic",
+        "cloudmusic",
+        "netease",
+        "kugou",
+        "kuwo",
+        "spotify",
+        "foobar",
+        "musicbee",
+        "aimp",
+        "potplayer",
+        "zunemusic",
+        "mediaplayer",
+    ]
+    .iter()
+    .any(|k| id.contains(k))
+}
+
+/// AUMID / 可执行文件路径 → 用户认得出来的名字。
+fn app_name(id: &str) -> String {
+    let low = id.to_ascii_lowercase();
+    let table = [
+        ("qqmusic", "QQ音乐"),
+        ("cloudmusic", "网易云音乐"),
+        ("netease", "网易云音乐"),
+        ("kugou", "酷狗音乐"),
+        ("kuwo", "酷我音乐"),
+        ("spotify", "Spotify"),
+        ("foobar", "foobar2000"),
+        ("musicbee", "MusicBee"),
+        ("aimp", "AIMP"),
+        ("potplayer", "PotPlayer"),
+        ("zunemusic", "媒体播放器"),
+        ("mediaplayer", "媒体播放器"),
+        ("msedge", "Edge 浏览器"),
+        ("chrome", "Chrome 浏览器"),
+        ("firefox", "Firefox 浏览器"),
+    ];
+    for (k, name) in table {
+        if low.contains(k) {
+            return name.to_string();
+        }
+    }
+    // 认不出来就拿可执行文件名当名字
+    let tail = id.rsplit(['\\', '/']).next().unwrap_or(id);
+    let stem = tail.split('.').next().unwrap_or(tail);
+    if stem.is_empty() {
+        "未知播放器".into()
+    } else {
+        stem.to_string()
+    }
+}
+
+/// 歌词缓存键：歌名 + 歌手。同名不同歌手（翻唱）靠这个分开
+fn lyric_key(title: &str, artist: &str) -> String {
+    let t = title.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    format!("{}|{}", t, artist.trim())
+}
+
+/* ------------------------------- 歌词 ------------------------------- */
+
+fn lyric_cached(id: &str) -> Option<Vec<LyricLine>> {
+    if id.is_empty() {
+        return None;
+    }
+    let g = LYRIC_CACHE.lock().ok()?;
+    g.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
+}
+
+fn lyric_store(id: &str, lines: Vec<LyricLine>) {
+    if let Ok(mut g) = LYRIC_CACHE.lock() {
+        g.retain(|(k, _)| k != id);
+        g.insert(0, (id.to_string(), lines));
+        g.truncate(LYRIC_CACHE_MAX);
+    }
+}
+
+fn candidates_cached(id: &str) -> Option<Vec<LyricCandidate>> {
+    if id.is_empty() {
+        return None;
+    }
+    let g = LYRIC_CANDIDATES.lock().ok()?;
+    g.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
+}
+
+fn candidates_store(id: &str, list: Vec<LyricCandidate>) {
+    if id.is_empty() {
+        return;
+    }
+    if let Ok(mut g) = LYRIC_CANDIDATES.lock() {
+        g.retain(|(k, _)| k != id);
+        g.insert(0, (id.to_string(), list));
+        g.truncate(LYRIC_CANDIDATES_MAX);
+    }
+}
+
+/// 查歌词走独立线程：网络慢的时候不能把播放状态和按钮一起拖住。
+fn fetch_lyric(app: AppHandle, id: String, title: String, artist: String) {
+    if id.is_empty() || title.trim().is_empty() {
+        return;
+    }
+    {
+        let Ok(mut busy) = LYRIC_BUSY.lock() else { return };
+        if busy.iter().any(|x| x == &id) {
+            return;
+        }
+        busy.push(id.clone());
+    }
+
+    std::thread::spawn(move || {
+        let candidates = search_lyric_candidates(&title, &artist);
+        // 用户选过就用选中的那条；没选（或候选已失效）才退回自动排序第一
+        let pick = app
+            .try_state::<crate::state::AppState>()
+            .map(|s| {
+                s.config()
+                    .lyric_picks
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let lines = candidates
+            .iter()
+            .find(|c| !pick.is_empty() && c.id == pick)
+            .or_else(|| candidates.first())
+            .map(|c| c.lines.clone())
+            .unwrap_or_default();
+
+        if let Ok(mut busy) = LYRIC_BUSY.lock() {
+            busy.retain(|x| x != &id);
+        }
+        // 查不到也要记一笔（空数组）：下一拍不必再为同一首歌反复重试
+        lyric_store(&id, lines.clone());
+        candidates_store(&id, candidates.clone());
+        // 缓存里那一帧也补上歌词：稍后才挂载的卡片走 music_snapshot 才拿得到正文
+        if let Ok(mut g) = LAST.lock() {
+            if let Some(s) = g.as_mut() {
+                if s.lyric_id == id {
+                    s.lyric = lines.clone();
+                }
+            }
+        }
+        let _ = app.emit(
+            "music:lyric",
+            &serde_json::json!({ "id": id, "lines": lines }),
+        );
+        let _ = app.emit(
+            "music:lyric-candidates",
+            &serde_json::json!({ "id": id, "candidates": candidates }),
+        );
+    });
+}
+
+/// 搜索结果在取 LRC 之前的中间形态，rank 是搜索返回的先后。
+#[derive(Clone)]
+struct RawCandidate {
+    id: String,
+    source: &'static str,
+    source_name: &'static str,
+    title: String,
+    artist: String,
+    album: String,
+    rank: usize,
+}
+
+/// 歌名/歌手越贴近正在播的曲目分越高；同分时搜索靠前、网易云略优先。
+fn candidate_score(title: &str, artist: &str, c: &RawCandidate) -> i32 {
+    let want_title = normalize(title);
+    let got_title = normalize(&c.title);
+    let want_artist = normalize(artist);
+    let got_artist = normalize(&c.artist);
+    let mut score = 0;
+    if got_title == want_title {
+        score += 8;
+    } else if !want_title.is_empty()
+        && (got_title.contains(&want_title) || want_title.contains(&got_title))
+    {
+        score += 4;
+    }
+    if !want_artist.is_empty() {
+        if got_artist == want_artist {
+            score += 6;
+        } else if got_artist.contains(&want_artist) || want_artist.contains(&got_artist) {
+            score += 3;
+        }
+    }
+    score -= c.rank.min(5) as i32;
+    if c.source == "netease" {
+        score += 1;
+    }
+    score
+}
+
+/// 网易云：搜索接口公开，一次拿五条歌，再由调用方取前几条的 LRC。
+fn netease_candidates(title: &str, artist: &str) -> Vec<RawCandidate> {
+    let q = enc(&format!("{title} {artist}"));
+    let url = format!(
+        "https://music.163.com/api/search/get/web?csrf_token=&s={q}&type=1&offset=0&total=true&limit=5"
+    );
+    let Some(json) = http_json(&url, "https://music.163.com/") else {
+        return Vec::new();
+    };
+    let Some(songs) = json.pointer("/result/songs").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    songs
+        .iter()
+        .take(5)
+        .enumerate()
+        .filter_map(|(rank, s)| {
+            let song_id = s.get("id")?.as_i64()?;
+            let name = s.get("name")?.as_str()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let artist_name = s
+                .get("artists")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let album = s
+                .get("album")
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Some(RawCandidate {
+                id: format!("netease:{song_id}"),
+                source: "netease",
+                source_name: "网易云音乐",
+                title: name.to_string(),
+                artist: artist_name.to_string(),
+                album: album.to_string(),
+                rank,
+            })
+        })
+        .collect()
+}
+
+/// QQ音乐：网易云没凑够三条时补进来，两家都是公开接口。
+fn qq_candidates(title: &str, artist: &str) -> Vec<RawCandidate> {
+    let q = enc(&format!("{title} {artist}"));
+    let url =
+        format!("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w={q}&format=json&n=5&p=1&cr=1");
+    let Some(json) = http_json(&url, "https://y.qq.com/") else {
+        return Vec::new();
+    };
+    let Some(list) = json.pointer("/data/song/list").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    list.iter()
+        .take(5)
+        .enumerate()
+        .filter_map(|(rank, s)| {
+            let mid = s.get("songmid")?.as_str()?;
+            let name = s.get("songname")?.as_str()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            let artist_name = s
+                .get("singer")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let album = s
+                .get("albumname")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            Some(RawCandidate {
+                id: format!("qq:{mid}"),
+                source: "qq",
+                source_name: "QQ音乐",
+                title: name.to_string(),
+                artist: artist_name.to_string(),
+                album: album.to_string(),
+                rank,
+            })
+        })
+        .collect()
+}
+
+/// 取一条候选的 LRC。取不到的候选直接丢掉，不让「暂无歌词」占掉三个位置。
+fn candidate_lines(c: &RawCandidate) -> Vec<LyricLine> {
+    if c.source == "netease" {
+        let Some(song_id) = c.id.strip_prefix("netease:") else {
+            return Vec::new();
+        };
+        let url = format!("https://music.163.com/api/song/lyric?id={song_id}&lv=1&kv=1&tv=-1");
+        let Some(json) = http_json(&url, "https://music.163.com/") else {
+            return Vec::new();
+        };
+        let Some(lrc) = json.pointer("/lrc/lyric").and_then(|v| v.as_str()) else {
+            return Vec::new();
+        };
+        return parse_lrc(lrc);
+    }
+    let Some(mid) = c.id.strip_prefix("qq:") else {
+        return Vec::new();
+    };
+    let url = format!(
+        "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={mid}&format=json&nobase64=1"
+    );
+    let Some(json) = http_json(&url, "https://y.qq.com/portal/player.html") else {
+        return Vec::new();
+    };
+    let Some(text) = json.get("lyric").and_then(|v| v.as_str()) else {
+        return Vec::new();
+    };
+    parse_lrc(&unescape_entities(text))
+}
+
+/// 两家搜索结果合并、去重、打分，最多返回三条带正文的候选。
+fn search_lyric_candidates(title: &str, artist: &str) -> Vec<LyricCandidate> {
+    let mut raw = netease_candidates(title, artist);
+    raw.extend(qq_candidates(title, artist));
+    let mut seen = std::collections::BTreeSet::new();
+    raw.retain(|c| {
+        let key = format!("{}|{}", normalize(&c.title), normalize(&c.artist));
+        seen.insert(key)
+    });
+    raw.sort_by(|a, b| {
+        candidate_score(title, artist, b).cmp(&candidate_score(title, artist, a))
+    });
+
+    let mut out = Vec::new();
+    // 最多试六条：前三条没歌词时还有替补，但不至于为这首歌唱十几次网络请求
+    for c in raw.into_iter().take(6) {
+        let lines = candidate_lines(&c);
+        if lines.is_empty() {
+            continue;
+        }
+        out.push(LyricCandidate {
+            id: c.id,
+            source: c.source.to_string(),
+            source_name: c.source_name.to_string(),
+            title: c.title,
+            artist: c.artist,
+            album: c.album,
+            lines,
+        });
+        if out.len() >= 3 {
+            break;
+        }
+    }
+    out
+}
+
+fn http_json(url: &str, referer: &str) -> Option<serde_json::Value> {
+    let body = tauri::async_runtime::block_on(async {
+        crate::http::get(url, Duration::from_secs(8))
+            .header("Referer", referer)
+            .header("Accept", "application/json, text/plain, */*")
+            .send()
+            .await
+            .ok()?
+            .text()
+            .await
+            .ok()
+    })?;
+    serde_json::from_str(&body).ok()
+}
+
+/// LRC → 带时间轴的行。支持一行挂多个时间戳（`[00:10.00][01:20.00]副歌`）。
+pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let mut rest = raw.trim();
+        if rest.is_empty() {
+            continue;
+        }
+        let mut times = Vec::new();
+        while rest.starts_with('[') {
+            let Some(end) = rest.find(']') else { break };
+            match parse_stamp(&rest[1..end]) {
+                Some(ms) => {
+                    times.push(ms);
+                    rest = rest[end + 1..].trim_start();
+                }
+                // [ti:]、[ar:]、[by:] 这类标签直接跳过整行
+                None => break,
+            }
+        }
+        if times.is_empty() {
+            continue;
+        }
+        let s = rest.trim();
+        // 只有时间戳没有正文的行（间奏标记）不占歌词位
+        if s.is_empty() {
+            continue;
+        }
+        for t in times {
+            out.push(LyricLine {
+                t,
+                s: s.to_string(),
+            });
+        }
+    }
+    out.sort_by_key(|l| l.t);
+    out
+}
+
+/// `mm:ss` / `mm:ss.xx` / `mm:ss.xxx` → 毫秒
+fn parse_stamp(tag: &str) -> Option<i64> {
+    let (m, rest) = tag.split_once(':')?;
+    let m: i64 = m.trim().parse().ok()?;
+    let (s, frac) = match rest.split_once('.') {
+        Some((a, b)) => (a, Some(b)),
+        None => (rest, None),
+    };
+    let s: i64 = s.trim().parse().ok()?;
+    let ms = match frac {
+        Some(f) => {
+            let digits: String = f.chars().filter(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() {
+                0
+            } else {
+                let v: i64 = digits.parse().ok()?;
+                match digits.len() {
+                    1 => v * 100,
+                    2 => v * 10,
+                    3 => v,
+                    n => v / 10i64.pow((n - 3) as u32),
+                }
+            }
+        }
+        None => 0,
+    };
+    Some(m * 60_000 + s * 1000 + ms)
+}
+
+fn normalize(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn unescape_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(end) = rest.find(';') else { break };
+        let ent = &rest[1..end];
+        let ch = match ent {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" | "#39" => Some('\''),
+            "nbsp" => Some(' '),
+            _ => ent
+                .strip_prefix('#')
+                .and_then(|n| n.parse::<u32>().ok())
+                .and_then(char::from_u32),
+        };
+        match ch {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 百分号编码。搜索词里有中文，不能直接拼进 URL。
+fn enc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/* ------------------------------ 音频电平线程 ------------------------------ */
+
+fn level_loop(app: AppHandle) {
+    while !crate::is_shutting_down() {
+        if !music_widget_on(&app) {
+            // 没有音乐卡：不抓音频，等一会儿再看一眼
+            std::thread::sleep(Duration::from_millis(900));
+            continue;
+        }
+        if let Err(e) = capture(&app) {
+            eprintln!("[music] 音频回环中断：{e}");
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+}
+
+/// 桌面上有没有（显示的）音乐卡。没有就不必抓音频。
+fn music_widget_on(app: &AppHandle) -> bool {
+    app.try_state::<crate::state::AppState>()
+        .map(|s| {
+            s.config()
+                .widgets
+                .iter()
+                .any(|w| w.kind == "music" && w.visible)
+        })
+        .unwrap_or(false)
+}
+
+/// 控制中心的「音乐控制」页也要看实时状态：没有音乐卡但控制中心开着时照样推事件。
+fn hub_open(app: &AppHandle) -> bool {
+    app.get_webview_window("hub")
+        .map(|w| w.is_visible().unwrap_or(false))
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn capture(app: &AppHandle) -> Result<(), String> {
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+        MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+
+    // 共享模式的混音格式：3 = IEEE float，1 = PCM。扩展格式（0xFFFE）按位深判断，
+    // 实际桌面混音几乎全是 32 位浮点。
+    const WAVE_FORMAT_PCM_TAG: u32 = 1;
+    const WAVE_FORMAT_FLOAT_TAG: u32 = 3;
+    const WAVE_FORMAT_EXTENSIBLE_TAG: u32 = 0xFFFE;
+
+    unsafe {
+        // 已经初始化过（或线程在别的套间）就沿用，不必强求
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .map_err(|e| format!("没有可用的播放设备：{e}"))?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(|e| e.to_string())?;
+        let fmt = client.GetMixFormat().map_err(|e| e.to_string())?;
+        let rate = (*fmt).nSamplesPerSec as f32;
+        let channels = (*fmt).nChannels.max(1) as usize;
+        let bits = (*fmt).wBitsPerSample as usize;
+        let tag = (*fmt).wFormatTag as u32;
+        let is_float = bits == 32 && (tag == WAVE_FORMAT_FLOAT_TAG || tag == WAVE_FORMAT_EXTENSIBLE_TAG);
+        let is_pcm16 = bits == 16 && (tag == WAVE_FORMAT_PCM_TAG || tag == WAVE_FORMAT_EXTENSIBLE_TAG);
+
+        // 回环只能共享模式；缓冲时长交给系统（0），每 50ms 取一次。
+        let init = client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK,
+            0,
+            0,
+            fmt,
+            None,
+        );
+        // GetMixFormat 的内存是 CoTaskMemAlloc 出来的，Initialize 用完就该还
+        CoTaskMemFree(Some(fmt as *const core::ffi::c_void));
+        init.map_err(|e| format!("初始化回环失败：{e}"))?;
+        let cap: IAudioCaptureClient = client.GetService().map_err(|e| e.to_string())?;
+        client.Start().map_err(|e| e.to_string())?;
+
+        // 一阶低通串出来的三段：低频 / 中频 / 高频。
+        // 只有三个数，不需要 FFT，肉眼能看出鼓点和人声就够了。
+        let a_low = 1.0 - (-2.0 * std::f32::consts::PI * 180.0 / rate).exp();
+        let a_mid = 1.0 - (-2.0 * std::f32::consts::PI * 2200.0 / rate).exp();
+        let mut lp_low = 0.0f32;
+        let mut lp_mid = 0.0f32;
+
+        let mut quiet = 0u32;
+        let mut last_emit = Instant::now() - Duration::from_millis(60);
+        // 卡片在不在每秒看一次就够：`config()` 是整份克隆，不能每 20ms 查一遍
+        let mut tick = 0u32;
+
+        while !crate::is_shutting_down() {
+            if tick % 50 == 0 && !music_widget_on(app) {
+                break;
+            }
+            tick = tick.wrapping_add(1);
+            let packet = cap.GetNextPacketSize().map_err(|e| e.to_string())?;
+            if packet == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+            let mut data: *mut u8 = std::ptr::null_mut();
+            let mut frames: u32 = 0;
+            let mut flags: u32 = 0;
+            cap.GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                .map_err(|e| e.to_string())?;
+
+            let (mut e_low, mut e_mid, mut e_high, mut n) = (0.0f64, 0.0f64, 0.0f64, 0usize);
+            // AUDCLNT_BUFFERFLAGS_SILENT = 0x2：静音包里指针可能是空的，直接跳过
+            let silent_packet = flags & 0x2 != 0;
+            if !silent_packet && !data.is_null() && frames > 0 {
+                for i in 0..frames as usize {
+                    let mut mono = 0.0f32;
+                    for c in 0..channels {
+                        let idx = i * channels + c;
+                        let v = if is_float {
+                            let p = data.add(idx * 4) as *const f32;
+                            *p
+                        } else if is_pcm16 {
+                            let p = data.add(idx * 2) as *const i16;
+                            *p as f32 / 32768.0
+                        } else {
+                            0.0
+                        };
+                        mono += v;
+                    }
+                    mono /= channels as f32;
+
+                    lp_low += a_low * (mono - lp_low);
+                    lp_mid += a_mid * (mono - lp_mid);
+                    let low = lp_low;
+                    let mid = lp_mid - lp_low;
+                    let high = mono - lp_mid;
+                    e_low += (low * low) as f64;
+                    e_mid += (mid * mid) as f64;
+                    e_high += (high * high) as f64;
+                    n += 1;
+                }
+            }
+            cap.ReleaseBuffer(frames).map_err(|e| e.to_string())?;
+
+            let norm = |e: f64, gain: f64| -> f32 {
+                if n == 0 {
+                    return 0.0;
+                }
+                let rms = (e / n as f64).sqrt() * gain;
+                // 开方压一下动态，小音量也有起伏，大音量不顶着 1
+                (rms.sqrt() as f32).clamp(0.0, 1.0)
+            };
+            let level = Level {
+                low: norm(e_low, 3.2),
+                mid: norm(e_mid, 5.0),
+                high: norm(e_high, 7.0),
+            };
+
+            // 静音时不必 20Hz 空推事件：降到一个呼吸级
+            let silent = level.low < 0.01 && level.mid < 0.01 && level.high < 0.01;
+            quiet = if silent { quiet.saturating_add(1) } else { 0 };
+            if quiet > 20 {
+                if last_emit.elapsed() >= Duration::from_millis(200) {
+                    last_emit = Instant::now();
+                    let _ = app.emit("music:level", Level::default());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
+
+            if last_emit.elapsed() >= Duration::from_millis(50) {
+                last_emit = Instant::now();
+                let _ = app.emit("music:level", level);
+            }
+        }
+        let _ = client.Stop();
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn capture(_app: &AppHandle) -> Result<(), String> {
+    Err("仅 Windows".into())
+}
+
+/* -------------------------------- 单测 -------------------------------- */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lrc_keeps_timeline_and_drops_metadata() {
+        let text = "[ti:晴天]\n[ar:周杰伦]\n[00:00.000] 作词 : 周杰伦\n[00:12.34]故事的小黄花\n[01:02]从出生那年就飘着\n";
+        let lines = parse_lrc(text);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0].t, 0);
+        assert_eq!(lines[1].t, 12_340);
+        assert_eq!(lines[2].t, 62_000);
+        assert_eq!(lines[2].s, "从出生那年就飘着");
+    }
+
+    #[test]
+    fn lrc_doubles_up_shared_chorus_lines() {
+        let lines = parse_lrc("[00:10.00][00:40.00]副歌\n");
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].t, 10_000);
+        assert_eq!(lines[1].t, 40_000);
+        assert_eq!(lines[0].s, "副歌");
+    }
+
+    #[test]
+    fn lrc_ignores_timestamp_only_lines() {
+        assert!(parse_lrc("[00:01.00]\n[00:02.00]  \n").is_empty());
+    }
+
+    #[test]
+    fn auto_pick_prefers_playing_music_app_over_paused_browser() {
+        let rows = vec![
+            MusicSession {
+                id: "C:\\Program Files\\Google\\Chrome\\chrome.exe".into(),
+                app: "Chrome 浏览器".into(),
+                playing: false,
+                title: "视频".into(),
+                artist: String::new(),
+            },
+            MusicSession {
+                id: "cloudmusic.exe".into(),
+                app: "网易云音乐".into(),
+                playing: true,
+                title: "晴天".into(),
+                artist: "周杰伦".into(),
+            },
+        ];
+        assert_eq!(choose(&rows, ""), Some(1));
+    }
+
+    #[test]
+    fn pinned_source_wins_over_a_playing_one() {
+        let rows = vec![
+            MusicSession {
+                id: "QQMusic.exe".into(),
+                app: "QQ音乐".into(),
+                playing: false,
+                title: String::new(),
+                artist: String::new(),
+            },
+            MusicSession {
+                id: "spotify.exe".into(),
+                app: "Spotify".into(),
+                playing: true,
+                title: String::new(),
+                artist: String::new(),
+            },
+        ];
+        assert_eq!(choose(&rows, "qqmusic.exe"), Some(0));
+        // 绑定串只写了一半关键字也能命中
+        assert_eq!(choose(&rows, "QQMusic"), Some(0));
+    }
+
+    #[test]
+    fn missing_pinned_app_falls_back_to_auto() {
+        let rows = vec![MusicSession {
+            id: "spotify.exe".into(),
+            app: "Spotify".into(),
+            playing: true,
+            title: String::new(),
+            artist: String::new(),
+        }];
+        assert_eq!(choose(&rows, "cloudmusic.exe"), Some(0));
+        assert_eq!(choose(&rows, ""), Some(0));
+        assert_eq!(choose(&[], ""), None);
+    }
+
+    #[test]
+    fn names_are_recognised_from_aumid_or_path() {
+        assert_eq!(app_name("QQMusic.exe"), "QQ音乐");
+        assert_eq!(app_name("C:\\Program Files\\Netease\\CloudMusic\\cloudmusic.exe"), "网易云音乐");
+        assert_eq!(app_name("SomePlayer.exe"), "SomePlayer");
+        assert_eq!(app_name(""), "未知播放器");
+    }
+
+    #[test]
+    fn search_terms_are_percent_encoded() {
+        assert_eq!(enc("晴天 Jay"), "%E6%99%B4%E5%A4%A9%20Jay");
+    }
+
+    #[test]
+    fn lyric_keys_separate_covers_by_artist() {
+        assert_eq!(lyric_key("晴天", "周杰伦"), "晴天|周杰伦");
+        assert_eq!(lyric_key("  ", "x"), "");
+    }
+
+    #[test]
+    fn html_entities_in_qq_lyrics_are_unescaped() {
+        assert_eq!(unescape_entities("a&#10;b&amp;c"), "a\nb&c");
+    }
+
+    #[test]
+    fn lyric_candidates_prefer_exact_song_and_earlier_rank() {
+        let first = RawCandidate {
+            id: "netease:1".into(),
+            source: "netease",
+            source_name: "网易云音乐",
+            title: "晴天".into(),
+            artist: "周杰伦".into(),
+            album: String::new(),
+            rank: 0,
+        };
+        let exact = candidate_score("晴天", "周杰伦", &first);
+        let wrong_artist = candidate_score("晴天", "其他歌手", &first);
+        assert!(exact > wrong_artist, "歌手对得上的候选应该排在前面");
+
+        let later = RawCandidate { rank: 4, ..first.clone() };
+        assert!(
+            exact > candidate_score("晴天", "周杰伦", &later),
+            "同名同歌手时搜索靠前的候选优先"
+        );
+    }
+}

@@ -45,6 +45,7 @@ const VIEWS = [
   'gallery',
   'groups',
   'weather',
+  'music',
   'prefs',
   'launcher',
   'perf',
@@ -109,6 +110,12 @@ const GLYPHS = {
     i: '<path d="M4 5h16M4 10h16M4 15h11"/><path d="m16.5 20.5 3-3-2-2-3 3v2h2Z"/>',
     m: '…',
     s: '随手记'
+  },
+  music: {
+    c: '#a78bfa',
+    i: '<path d="M9 18V5l11-2.5V15"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="15" r="3"/>',
+    m: '♪ 播放',
+    s: '歌词 · 控制'
   }
 };
 
@@ -139,8 +146,17 @@ const H = {
   dialog: null,
   /// 游戏性能页：模式 / 授权状态 / 权限请求中 / 最近一次 metrics 快照 /
   /// 组件预览里选中的指标（点击顺序）/ 开了温度开关的指标（主指标的 key）
-  perf: { mode: 'desktop', admin: false, busy: false, metrics: null, picked: ['cpu', 'mem', 'down'], temps: [] }
+  perf: { mode: 'desktop', admin: false, busy: false, metrics: null, picked: ['cpu', 'mem', 'down'], temps: [] },
+  /// 音乐控制页：检测到的播放器会话、最近一帧播放状态
+  musicSessions: [],
+  music: null,
+  /// 歌词候选：null = 正在匹配；[] = 查完没有；对应 key 变了就重新拉
+  lyricCandidates: null,
+  lyricCandidateKey: ''
 };
+
+// 音乐页自动重拉列表的节流（毫秒时间戳）
+let musicPollAt = 0;
 
 const appWindow = (() => {
   try {
@@ -297,6 +313,7 @@ function renderAll() {
   renderWidgets();
   renderGallery();
   renderWeatherRegions();
+  renderMusic();
   renderSettings();
   renderCorners();
   renderLauncherFavorites();
@@ -319,7 +336,11 @@ function cfgSig(c) {
     c?.scale,
     c?.weather,
     c?.weather_regions,
-    c?.launcher_favorites
+    c?.launcher_favorites,
+    c?.music_source,
+    c?.lyric_now,
+    c?.lyric_side,
+    c?.lyric_picks
   ]);
 }
 
@@ -350,6 +371,7 @@ function setView(view) {
   if (view === 'groups') refreshDesktop();
   if (view === 'gallery') renderGallery();
   if (view === 'weather') renderWeatherRegions();
+  if (view === 'music') loadMusicPage();
   if (view === 'perf') renderPerf();
   if (view === 'system') loadSystem();
   // 「关于」页一打开就该看到更新结论：启动时后台查过一次的结果已经在后端缓存里，
@@ -380,14 +402,19 @@ function renderWidgets() {
       const def = REGISTRY[w.kind] || { name: w.kind, desc: '' };
       const cur = w.size || 'm';
       const allowed = def.sizes || ['m'];
-      const seg = ['s', 'm', 'l']
-        .map(
-          (k) =>
-            `<button data-act="size" data-id="${esc(w.id)}" data-size="${k}" class="${k === cur ? 'on' : ''}" ${
-              allowed.includes(k) ? '' : 'disabled'
-            }>${SIZE_LABEL[k]}</button>`
-        )
-        .join('');
+      // 固定尺寸的组件（音乐卡）没有档位可选：三个按钮换成一句「固定 642×102」，
+      // 免得出现三个全禁用的按钮，看着像坏了
+      const fixed = def.fixed || null;
+      const seg = fixed
+        ? `<span class="chip">固定尺寸</span>`
+        : ['s', 'm', 'l']
+            .map(
+              (k) =>
+                `<button data-act="size" data-id="${esc(w.id)}" data-size="${k}" class="${k === cur ? 'on' : ''}" ${
+                  allowed.includes(k) ? '' : 'disabled'
+                }>${SIZE_LABEL[k]}</button>`
+            )
+            .join('');
 
       let meta = esc(def.desc || '');
       if (w.kind === 'weather') {
@@ -411,7 +438,9 @@ function renderWidgets() {
           <div class="prev"><div class="sk"${accent ? ` style="--pk:${accent}"` : ''}>${
         def.preview ? def.preview(cur) : ''
       }</div></div>
-          <div class="who"><b>${esc(def.name)}</b><span>${SIZE_LABEL[cur]}号 · ${dimsOf(cur).join('×')}</span></div>
+          <div class="who"><b>${esc(def.name)}</b><span>${
+        fixed ? `固定 ${fixed.join('×')}` : `${SIZE_LABEL[cur]}号 · ${dimsOf(cur).join('×')}`
+      }</span></div>
           <div class="meta">${meta}</div>
           <div class="seg">${seg}</div>
           <button class="iconbtn danger" data-act="remove" data-id="${esc(w.id)}" title="${
@@ -479,7 +508,9 @@ function renderSwitches() {
     auto_update: H.cfg.auto_update !== false,
     show_labels: H.cfg.show_labels !== false,
     show_seconds: H.cfg.show_seconds !== false,
-    organizer: H.cfg.organizer?.enabled !== false
+    organizer: H.cfg.organizer?.enabled !== false,
+    // 没有音乐卡时也算「关」：开关一点会顺手建一张隐藏的卡，下次打开直接用
+    music_desktop: !!(H.cfg.widgets || []).some((w) => w.kind === 'music' && w.visible !== false)
   };
   $$('[data-switch]').forEach((el) => {
     const key = el.dataset.switch;
@@ -524,6 +555,228 @@ function renderWeatherRegions() {
       </div>`
     )
     .join('');
+}
+
+/* ---------------- 音乐控制 ---------------- */
+
+const fmtMs = (ms) => {
+  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  return `${Math.floor(s / 60)}:${pad2(s % 60)}`;
+};
+
+/** 拉一次播放器列表 + 当前曲目。列表来自后端的 SMTC 枚举缓存。 */
+async function loadMusicPage() {
+  try {
+    const [sessions, now] = await Promise.all([
+      invoke('music_sessions').catch(() => []),
+      invoke('music_snapshot').catch(() => null)
+    ]);
+    H.musicSessions = Array.isArray(sessions) ? sessions : [];
+    H.music = now || H.music;
+  } catch (e) {
+    H.musicSessions = [];
+  }
+  await loadLyricCandidates();
+  renderMusic();
+}
+
+function renderMusic() {
+  const list = $('#music-list');
+  if (!list) return;
+  const src = H.cfg?.music_source || '';
+  const sessions = Array.isArray(H.musicSessions) ? H.musicSessions : [];
+  const mode = $('#music-mode');
+  if (mode) mode.textContent = src ? '已绑定一个播放器' : '自动匹配';
+  const desk = $('#music-desktop-note');
+  if (desk) {
+    desk.textContent = (H.cfg.widgets || []).some((w) => w.kind === 'music' && w.visible !== false)
+      ? '已显示'
+      : '已隐藏';
+  }
+  // 颜色输入没有「空」这个状态：未自定义时只放一个占位色，文案说明仍在跟随材质
+  const cNow = (H.cfg?.lyric_now || '').toLowerCase();
+  const cSide = (H.cfg?.lyric_side || '').toLowerCase();
+  const hex = (v, fallback) => (/^#[0-9a-f]{6}$/i.test(v) ? v : fallback);
+  const note = $('#lyric-color-note');
+  if (note) note.textContent = cNow || cSide ? '自定义配色' : '跟随材质';
+  const inputNow = $('[data-lyric-color="now"]');
+  const inputSide = $('[data-lyric-color="side"]');
+  if (inputNow) inputNow.value = hex(cNow, '#ffffff');
+  if (inputSide) inputSide.value = hex(cSide, '#9aa3b2');
+
+  const rows = [
+    `<button class="all-entry ${src ? '' : 'on'}" data-act="music-bind" data-src="">
+      <span class="dotmark">${src ? '·' : '✓'}</span>
+      <span class="nm">自动匹配<small>谁在播放就控制谁；同时有几家在放时，优先音乐播放器</small></span>
+      <span class="tag">推荐</span>
+    </button>`
+  ];
+
+  for (const s of sessions) {
+    const on = !!src && s.id === src;
+    const sub = s.title ? `${s.title}${s.artist ? ` · ${s.artist}` : ''}` : s.id || '已连接';
+    rows.push(`<button class="all-entry ${on ? 'on' : ''}" data-act="music-bind" data-src="${esc(s.id)}">
+      <span class="dotmark">${s.playing ? '●' : '○'}</span>
+      <span class="nm">${esc(s.app)}<small>${esc(sub)}</small></span>
+      <span class="tag">${s.playing ? '播放中' : on ? '已绑定' : ''}</span>
+    </button>`);
+  }
+
+  if (!sessions.length) {
+    rows.push(
+      `<div class="fav-empty">还没检测到播放器。打开 QQ音乐 / 网易云音乐 放一首歌，再点右上角「重新检测」。</div>`
+    );
+  }
+
+  // 绑定的播放器没开：也要让它占一行，否则界面上看不出「绑过谁」，
+  // 自动匹配那行又没被选中，会让人以为绑定丢了
+  if (src && !sessions.some((s) => s.id === src)) {
+    rows.push(`<button class="all-entry on" data-act="music-bind" data-src="${esc(src)}">
+      <span class="dotmark">○</span>
+      <span class="nm">已绑定的播放器<small>${esc(src)} · 当前没在运行，卡片暂时自动匹配</small></span>
+      <span class="tag">已绑定</span>
+    </button>`);
+  }
+
+  list.innerHTML = rows.join('');
+  renderMusicNow();
+  renderLyricCandidates();
+}
+
+function renderMusicNow() {
+  const now = $('#music-now');
+  if (!now) return;
+  const m = H.music;
+  const st = $('#music-state');
+  if (!m || !m.title) {
+    if (st) st.textContent = '—';
+    now.innerHTML = `<div class="fav-empty">${
+      (H.musicSessions || []).length ? '播放器已经连上，按下播放就会有曲目。' : '没有正在播放的曲目。'
+    }</div>`;
+    return;
+  }
+  if (st) st.textContent = m.playing ? '播放中' : '已暂停';
+  now.innerHTML = `<div class="srow2 oneline">
+    <div class="lab">${esc(m.title)}<small>${esc([m.artist, m.app].filter(Boolean).join(' · '))}</small></div>
+    <div class="right"><span class="chip">${m.dur ? `${fmtMs(m.pos)} / ${fmtMs(m.dur)}` : '—'}</span></div>
+  </div>`;
+}
+
+/** 歌词候选按「歌名|歌手」分组；没在播放就没有候选可列。 */
+function lyricSongKey(m) {
+  const title = (m?.title || '').trim();
+  if (!title || title === '未在播放') return '';
+  return `${title}|${(m?.artist || '').trim()}`;
+}
+
+/** 缓存空、换歌或显式重新匹配时才拉；结果也可能稍后由事件补推。 */
+async function loadLyricCandidates(force = false) {
+  const key = lyricSongKey(H.music);
+  if (!key) {
+    H.lyricCandidates = [];
+    H.lyricCandidateKey = '';
+    renderLyricCandidates();
+    return;
+  }
+  if (!force && H.lyricCandidateKey === key && H.lyricCandidates !== null) return;
+  H.lyricCandidateKey = key;
+  H.lyricCandidates = null;
+  renderLyricCandidates();
+  try {
+    const list = await invoke('music_lyric_candidates', {
+      title: H.music.title,
+      artist: H.music.artist || ''
+    });
+    if (H.lyricCandidateKey === key) {
+      H.lyricCandidates = Array.isArray(list) ? list : [];
+      renderLyricCandidates();
+    }
+  } catch (e) {
+    if (H.lyricCandidateKey === key) {
+      H.lyricCandidates = [];
+      renderLyricCandidates();
+    }
+  }
+}
+
+function renderLyricCandidates() {
+  const box = $('#lyric-candidates');
+  if (!box) return;
+  const note = $('#lyric-match-note');
+  const key = lyricSongKey(H.music);
+  const pick = key ? (H.cfg?.lyric_picks?.[key] || '') : '';
+  if (note) note.textContent = pick ? '已手动选择' : '自动匹配';
+  if (!key) {
+    box.innerHTML = `<div class="fav-empty">播放一首歌后，这里会列出最匹配的三份歌词，选错可以直接切换。</div>`;
+    return;
+  }
+  const refresh = `<button class="all-entry" data-act="lyric-candidates-refresh">
+    <span class="dotmark">↻</span><span class="nm">重新匹配<small>歌词不对时重新搜一遍</small></span>
+    <span class="tag">最多三份</span>
+  </button>`;
+  if (H.lyricCandidates === null) {
+    box.innerHTML = `<div class="fav-empty">正在匹配歌词…</div>${refresh}`;
+    return;
+  }
+  const list = H.lyricCandidates;
+  if (!list.length) {
+    box.innerHTML = `<div class="fav-empty">没找到可用歌词，可以稍后重新匹配。</div>${refresh}`;
+    return;
+  }
+  const rows = [`<button class="all-entry ${pick ? '' : 'on'}" data-act="lyric-pick" data-id="">
+    <span class="dotmark">${pick ? '·' : '✓'}</span>
+    <span class="nm">自动匹配<small>按歌名和歌手挑最贴近的一首</small></span>
+    <span class="tag">推荐</span>
+  </button>`];
+  list.forEach((c, i) => {
+    const on = pick === c.id;
+    const sub = [c.source_name, c.artist, c.album].filter(Boolean).join(' · ');
+    rows.push(`<button class="all-entry ${on ? 'on' : ''}" data-act="lyric-pick" data-id="${esc(c.id)}">
+      <span class="dotmark">${on ? '✓' : '·'}</span>
+      <span class="nm">${esc(c.title || '未命名歌词')}<small>${esc(sub || c.source_name || '在线歌词')} · ${(c.lines || []).length} 行</small></span>
+      <span class="tag">候选 ${i + 1}</span>
+    </button>`);
+  });
+  rows.push(refresh);
+  box.innerHTML = rows.join('');
+}
+
+async function pickLyric(id) {
+  const key = lyricSongKey(H.music);
+  if (!key) return;
+  try {
+    await invoke('set_lyric_pick', { key, candidateId: id });
+    H.cfg.lyric_picks = H.cfg.lyric_picks || {};
+    if (id) H.cfg.lyric_picks[key] = id;
+    else delete H.cfg.lyric_picks[key];
+    renderMusic();
+    toast(id ? '已切换到这份歌词' : '已恢复自动匹配歌词');
+  } catch (e) {
+    toast(`切换歌词失败：${e?.message || e}`);
+  }
+}
+
+async function bindMusicSource(src) {
+  try {
+    await invoke('set_music_source', { source: src });
+    H.cfg.music_source = src;
+    renderMusic();
+    toast(src ? '音乐卡已绑定这个播放器' : '音乐卡已切回自动匹配');
+  } catch (e) {
+    toast(`绑定失败：${e?.message || e}`);
+  }
+}
+
+/** 空串 = 跟随材质；取色器一动就同时写两种颜色，恢复默认会把两样一起清掉。 */
+async function setLyricColors(now, side) {
+  try {
+    await invoke('set_lyric_colors', { now, side });
+    H.cfg.lyric_now = now;
+    H.cfg.lyric_side = side;
+    renderMusic();
+  } catch (e) {
+    toast(`歌词配色保存失败：${e?.message || e}`);
+  }
 }
 
 function renderSettings() {
@@ -1117,6 +1370,18 @@ function bindEvents() {
   $('#btn-check').onclick = () => (H.update?.has_update ? installUpdate() : checkUpdate());
   $('#sys-refresh').onclick = () => loadSystem();
 
+  // 歌词取色器：拖动过程中不写盘，松手定色（change）才落一次配置
+  document.addEventListener('change', (e) => {
+    const el = e.target.closest?.('[data-lyric-color]');
+    if (!el) return;
+    const nowEl = $('[data-lyric-color="now"]');
+    const sideEl = $('[data-lyric-color="side"]');
+    setLyricColors(
+      nowEl ? nowEl.value.toLowerCase() : '',
+      sideEl ? sideEl.value.toLowerCase() : ''
+    );
+  });
+
   document.addEventListener('click', async (e) => {
     // 导航 / 「完成」
     const viewBtn = e.target.closest('[data-view]');
@@ -1172,6 +1437,11 @@ function bindEvents() {
     const id = actEl.dataset.id;
 
     if (act === 'add') return setView('gallery');
+    if (act === 'music-refresh') return loadMusicPage();
+    if (act === 'music-bind') return bindMusicSource(actEl.dataset.src || '');
+    if (act === 'lyric-pick') return pickLyric(actEl.dataset.id || '');
+    if (act === 'lyric-candidates-refresh') return loadLyricCandidates(true);
+    if (act === 'lyric-color-reset') return setLyricColors('', '');
     if (act === 'perf-admin') return togglePerfAdmin();
     if (act === 'perf-add-desktop') return togglePerfDesktop();
     if (act === 'launcher-reset') {
@@ -1281,6 +1551,30 @@ function bindEvents() {
     H.perf.metrics = e.payload || null;
     if (H.view === 'perf') renderPerf();
   });
+  // 音乐：播放状态一拍一次。停在音乐页时顺手把「当前播放」刷一下；
+  // 列表里没有正在放的那一家（刚打开播放器）就重拉一次，最多 3 秒一次。
+  listen('music', (e) => {
+    const prevKey = lyricSongKey(H.music);
+    H.music = e.payload || null;
+    if (H.view !== 'music') return;
+    renderMusicNow();
+    if (lyricSongKey(H.music) !== prevKey) loadLyricCandidates();
+    const sessions = Array.isArray(H.musicSessions) ? H.musicSessions : [];
+    const missing = !!H.music?.source && !sessions.some((s) => s.id === H.music.source);
+    if ((!sessions.length || missing) && Date.now() - musicPollAt > 3000) {
+      musicPollAt = Date.now();
+      loadMusicPage();
+    }
+  });
+  // 后台搜完候选后补推：只在音乐页、且还是当前这首歌时刷新列表
+  listen('music:lyric-candidates', (e) => {
+    const p = e.payload || {};
+    const key = lyricSongKey(H.music);
+    if (!key || p.id !== key) return;
+    H.lyricCandidateKey = key;
+    H.lyricCandidates = Array.isArray(p.candidates) ? p.candidates : [];
+    if (H.view === 'music') renderLyricCandidates();
+  });
   // 启动后 10 秒的后台检查：桌面层收它弹 toast，这边收它把关于页的更新卡片点亮，
   // 否则用户顺着 toast 打开关于页，看到的还是初始占位文案。
   listen('update:available', (e) => {
@@ -1325,7 +1619,7 @@ async function refreshDesktop() {
 function addWidget(kind) {
   send({ type: 'add-widget', kind, size: H.size, material: '' });
   const def = REGISTRY[kind];
-  toast(`已添加「${def?.name || kind}」${SIZE_LABEL[H.size]}号`);
+  toast(def?.fixed ? `已添加「${def.name}」` : `已添加「${def?.name || kind}」${SIZE_LABEL[H.size]}号`);
 }
 
 function setMaterial(mat) {
@@ -1395,6 +1689,35 @@ async function toggleSwitch(key) {
     renderWidgets();
     renderSwitches();
     send({ type: 'set-seconds', on: H.cfg.show_seconds });
+    return;
+  }
+  // 音乐卡的显示开关：没有卡就建一张（可从「隐藏」状态开始），有卡就只改 visible
+  if (key === 'music_desktop') {
+    const w = (H.cfg.widgets || []).find((x) => x.kind === 'music');
+    const want = !(w && w.visible !== false);
+    if (w) {
+      w.visible = want;
+      send({ type: 'set-widget-visible', id: w.id, visible: want });
+    } else {
+      H.cfg.widgets.push({
+        id: `music-${Date.now().toString(36)}`,
+        kind: 'music',
+        x: 186,
+        y: 600,
+        size: 'm',
+        w: 642,
+        h: 102,
+        material: '',
+        metrics: [],
+        perf_temps: [],
+        weather_region: '',
+        visible: want
+      });
+      send({ type: 'add-widget', kind: 'music', size: 'm', hidden: !want });
+    }
+    renderSwitches();
+    renderMusic();
+    toast(want ? '桌面已显示音乐控制' : '桌面音乐控制已隐藏，设置都还在');
     return;
   }
   // 桌面收纳面板的显示开关：只影响面板显不显示，分组与磁盘文件都不动

@@ -1116,6 +1116,296 @@ body[data-glass="1"] .surface::before {
   opacity: 1;
 }
 
+/* --- 音乐控制 ---
+   固定尺寸的横条（642×102，见 widgets.js 的 MUSIC_W / MUSIC_H）：
+   上排音符铺满整行，中排左边歌名-歌手、右边播放控制，下排横向三句歌词。
+   三段各定高（26 + 28 + 27 + 两道 3px 缝 = 87），正好落进 102 高扣掉内边距的内高。
+
+   这张卡没有边框：它是桌面上的一条信息带，不是一块面板；
+   .surface 的 --edge 内描边也一起去掉。底纹不再径向渐隐，也不铺满整卡，
+   只留一条矩形材质带：上沿 = 音符底端基准上 3px（卡片 y=31），
+   下沿 = 歌词行底边（y=95，留 7px 内边距），左右各留 8px。
+   音符主体仍不铺背景，歌词所在区域一并纳入材质带。 */
+.card[data-kind="music"].surface {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+/* clip-path 而不是 inset：底图仍按整张卡算坐标，裁切不会挪动 background-position。
+   ::before 把原来的「卡面底色 → 毛玻璃底图 → 白膜」三层合到同一条带里；
+   ::after 的颗粒 / 色谱折射光裁成同一条带。文字和按钮在 z-index 2 的 .body 里。 */
+.card[data-kind="music"].surface::before,
+.card[data-kind="music"].surface::after {
+  clip-path: inset(31px 8px 7px 8px);
+}
+
+.card[data-kind="music"].surface::before {
+  opacity: 1;
+  background-image: linear-gradient(var(--veil), var(--veil)), var(--shot, none),
+    linear-gradient(var(--fill), var(--fill));
+  background-size: 100% 100%, var(--shot-w, 0px) var(--shot-h, 0px), 100% 100%;
+  background-position: 0 0, var(--shot-x, 0px) var(--shot-y, 0px), 0 0;
+  background-repeat: no-repeat, no-repeat, no-repeat;
+}
+
+/* 石墨材质默认关掉两个伪元素；音乐卡把矩形带用纯色补回来 */
+.card[data-kind="music"][data-material="solid"].surface::before {
+  display: block;
+  background-image: linear-gradient(var(--fill), var(--fill));
+  background-size: 100% 100%;
+  background-position: 0 0;
+  background-repeat: no-repeat;
+}
+
+.card[data-kind="music"] > .body {
+  padding: 8px 12px 7px;
+}
+
+/* 顶边第一排就是音符：拖拽条只占内边距里的 6px，手柄收起来 */
+.card[data-kind="music"] .card-drag {
+  height: 6px;
+}
+
+.card[data-kind="music"] .card-drag::after {
+  display: none;
+}
+
+.mc {
+  --mc-accent: #a9c1ff;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  gap: 3px;
+}
+
+/* 上排：60 根柱子铺满整行，高度由真实音频能量驱动 */
+.mc-viz {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 100%;
+  height: 26px;
+  flex: 0 0 auto;
+  overflow: hidden;
+}
+
+.mc-viz i {
+  flex: 1 1 0;
+  min-width: 2px;
+  max-width: 12px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--mc-accent);
+  opacity: 0.4;
+  transform: scaleY(0.08);
+  transform-origin: bottom center;
+}
+
+/* 中排：左侧歌名-歌手，右侧播放控制；进度条贴着这一排的底边 */
+.mc-mid {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.mc-now {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mc-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mc-title.dim {
+  font-weight: 500;
+  color: var(--ink2);
+}
+
+.mc-artist {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--ink3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 下排：歌词是一整条向左滚动的带子；高亮窗口固定在中间，只随当前句字数变宽。
+   两层轨道文本完全相同：底层侧色，上层当前色；当前色轨道外面套一层不滚动的
+   裁剪窗口，保证颜色永远落在正中的当前句上。
+   三句统一字号，不再放大当前句，也不做颜色交接。 */
+.mc-lyric {
+  --hl-w: 0px;
+  position: relative;
+  display: block;
+  height: 27px;
+  flex: 0 0 auto;
+  overflow: hidden;
+}
+
+.lyric-track {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  column-gap: 0.5em;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.lyric-track .ly {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.lyric-track.base {
+  color: var(--mc-lyric-side, var(--ink3));
+  opacity: 0.72;
+}
+
+.lyric-track.hl {
+  color: var(--mc-lyric-now, var(--ink));
+}
+
+/* 裁剪窗口不跟着轨道平移：永远在组件正中，只按当前句宽度开合 */
+.lyric-hl-window {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  clip-path: inset(
+    0 calc(50% - var(--hl-half, 0px)) 0 calc(50% - var(--hl-half, 0px))
+  );
+}
+
+.mc-lyric[data-ready="1"] .lyric-track {
+  transition: transform 0.55s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+.mc-lyric[data-ready="1"] .lyric-hl-window {
+  transition: clip-path 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-lyric[data-ready="1"] .lyric-track,
+  .mc-lyric[data-ready="1"] .lyric-hl-window {
+    transition: none;
+  }
+}
+
+/* 中排右侧：上一首 / 播放暂停 / 下一首 + 时间 */
+.mc-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  flex: 0 0 auto;
+}
+
+.mc-btn {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink2);
+  cursor: pointer;
+}
+
+.mc-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.mc-btn:hover:not(:disabled) {
+  background: var(--line);
+  color: var(--ink);
+}
+
+.mc-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.mc-btn.play {
+  width: 24px;
+  height: 24px;
+  background: var(--line);
+  color: var(--ink);
+}
+
+.mc-btn.play:hover {
+  background: var(--line);
+  color: var(--ink);
+  filter: brightness(1.25);
+}
+
+.mc-btn.repeat.on {
+  color: var(--mc-accent);
+  background: var(--line);
+}
+
+/* 进度条贴着中排底边，整行都能点；不占独立一行 */
+.mc-prog {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--line);
+  cursor: pointer;
+}
+
+/* 2px 的轨道太细，点不准：用一层透明的伪元素把热区上下各撑开 8px */
+.mc-prog::after {
+  content: "";
+  position: absolute;
+  inset: -8px 0;
+}
+
+.mc-prog i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: 0;
+  border-radius: 2px;
+  background: var(--mc-accent);
+  transition: width 0.25s linear;
+}
+
+.mc-time {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--ink3);
+  letter-spacing: 0.3px;
+}
+
 /* --- 备忘录 --- */
 .nt-head {
   display: flex;
@@ -2837,6 +3127,17 @@ body[data-material="spectrum"] .bar,
   --glow-2: rgba(253, 230, 138, 0.24);
   --glow-3: rgba(217, 119, 6, 0.2);
   --stroke: rgba(253, 230, 138, 0.26);
+}
+/* 音乐卡：音符和进度条都取 --mc-accent，色谱下跟着这一组紫色一起变 */
+.card[data-material="spectrum"][data-kind="music"] {
+  --tint-1: #ddd6fe;
+  --tint-2: #a78bfa;
+  --tint-3: #c4b5fd;
+  --glow-1: rgba(139, 92, 246, 0.32);
+  --glow-2: rgba(196, 181, 253, 0.24);
+  --glow-3: rgba(109, 40, 217, 0.2);
+  --stroke: rgba(196, 181, 253, 0.26);
+  --mc-accent: var(--tint-2);
 }
 
 /* 桌面收纳面板在色谱里也有自己的专属色（品红），和卡片同风格：

@@ -33,7 +33,9 @@ const S = {
   /// 分组配色由后端下发（boot.palette），前端不再自己写一份
   palette: [],
   /// 系统入口清单同样由后端下发，卡片与控制中心共用
-  launcherEntries: []
+  launcherEntries: [],
+  /// 最近一帧音乐状态（后端 music 事件 / 启动时 music_snapshot）
+  music: null
 };
 
 /* 吸附网格。网格粒度 = 最小缝隙 GAP = 6（widgets.js 导出，和尺寸同源）：
@@ -88,6 +90,7 @@ async function boot() {
 
   layoutStage();
   applyMaterial();
+  applyLyricColors();
   applyCorners();
   setShowSeconds(S.cfg.show_seconds !== false);
 
@@ -120,6 +123,9 @@ async function boot() {
   // 桌面内容与玻璃底图都不阻断主流程：两者失败，组件照样可用。
   refreshDesktop().catch((e) => console.warn('[desk] 首屏加载失败', e));
   if (!S.shotMode) loadGlass();
+
+  // 音乐卡挂载时后端可能还没推过任何一帧：主动取一次缓存，别空着等
+  syncMusic();
 
   // 截图 / 自检的调试分支统一收进 debug.js，只在需要时动态加载：
   // 正常运行时这些代码既不会执行也不会被解析，main.js 只留业务流程。
@@ -156,6 +162,18 @@ function layoutStage() {
 function applyMaterial() {
   document.body.dataset.material = S.cfg.material || 'glass';
   document.body.dataset.labels = S.cfg.show_labels === false ? '0' : '1';
+}
+
+/** 歌词配色：没自定义就清掉变量，CSS 自动回落各材质的 --ink / --ink3。 */
+function applyLyricColors() {
+  const root = document.documentElement.style;
+  const valid = (v) => (/^#[0-9a-f]{6}$/i.test(v || '') ? v.toLowerCase() : '');
+  const now = valid(S.cfg?.lyric_now);
+  const side = valid(S.cfg?.lyric_side);
+  if (now) root.setProperty('--mc-lyric-now', now);
+  else root.removeProperty('--mc-lyric-now');
+  if (side) root.setProperty('--mc-lyric-side', side);
+  else root.removeProperty('--mc-lyric-side');
 }
 
 /** 圆角预设由根节点 data-corners 驱动，两个窗口的 CSS 变量同源。 */
@@ -203,8 +221,11 @@ const sizesOf = (kind) => REGISTRY[kind]?.sizes || ['m'];
 /** 关掉桌面展示只改 visible，不删配置：指标和坐标都要留住。 */
 const isShown = (w) => !!w && w.visible !== false;
 
-/** 实际尺寸：perf 跟指标数走，其余组件跟档位走。后端 normalize 用的是同一套算法。 */
+/** 实际尺寸：固定尺寸的组件（音乐卡）不看档位，perf 跟指标数走，其余跟档位走。
+ *  后端 normalize 用的是同一套算法（config.rs 的 dims_for / perf_dims）。 */
 function dimsForWidget(w, size = w.size || 'm') {
+  const fixed = REGISTRY[w.kind]?.fixed;
+  if (fixed) return fixed;
   return w.kind === 'perf' ? perfDims((w.metrics || []).length) : dimsOf(size);
 }
 
@@ -334,6 +355,12 @@ function buildCard(w) {
         invoke('open_launcher_entry', { id }).catch((err) =>
           toast(`打开「${launcherName(id)}」失败：${err?.message || err}`)
         ),
+      // 音乐卡：按钮只发动作，播放控制在后端那条 SMTC 线程里执行
+      musicControl: (action, position) =>
+        invoke('music_control', {
+          action,
+          position: typeof position === 'number' ? Math.max(0, Math.round(position)) : null
+        }).catch((err) => toast(`音乐操作失败：${err?.message || err}`)),
       openPop: () => openLauncherPop(w)
     });
   } catch (err) {
@@ -362,6 +389,7 @@ function renderWidgets() {
   for (const w of S.cfg.widgets) {
     if (!isShown(w)) continue;
     let m = S.mounted.get(w.id);
+    const fresh = !m;
     if (!m) {
       m = buildCard(w);
       if (!m) {
@@ -374,6 +402,12 @@ function renderWidgets() {
     }
     place(m.el, w);
     if (S.metrics) m.inst?.metrics?.(S.metrics);
+    // 新挂载的音乐卡先用手上那一帧填满，再去后端补一份完整快照：
+    // 周期广播里的歌词是空数组，只有完整快照才带正文
+    if (fresh && w.kind === 'music') {
+      if (S.music) m.inst?.music?.(S.music);
+      syncMusic();
+    }
     if (w.kind === 'weather') {
       const wx = weatherFor(w);
       if (wx) m.inst?.weather?.(wx);
@@ -383,8 +417,19 @@ function renderWidgets() {
   scheduleHit();
 }
 
-function bindCard(el, w) {
-  // 键盘可达：Tab 能聚焦卡片，Shift+F10 / 菜单键代替右键唤出设置
+/** 从后端取一份完整音乐快照（带歌词），喂给所有音乐卡实例。
+ *  周期广播里的 `music` 事件为了省流量不带歌词正文，只有这里拿到的是全的。 */
+function syncMusic() {
+  return invoke('music_snapshot')
+    .then((s) => {
+      if (!s) return;
+      S.music = s;
+      for (const m of S.mounted.values()) m.inst?.music?.(s);
+    })
+    .catch(() => {});
+}
+
+function bindCard(el, w) {  // 键盘可达：Tab 能聚焦卡片，Shift+F10 / 菜单键代替右键唤出设置
   const def = REGISTRY[w.kind] || { name: w.kind };
   el.tabIndex = 0;
   el.setAttribute('role', 'group');
@@ -448,9 +493,18 @@ function openCardMenu(el, w, x, y) {
   closeLauncherPop();
   const def = REGISTRY[w.kind] || { name: w.kind };
   const cur = w.size || 'm';
-  const items = [{ head: true, label: `${def.name} · ${SIZE_LABEL[cur]} ${dimsForWidget(w).join('×')}` }];
+  // 固定尺寸的组件（音乐卡）没有档位可选：标题里直接写死尺寸，菜单里不出现三档
+  const fixed = REGISTRY[w.kind]?.fixed;
+  const items = [
+    {
+      head: true,
+      label: fixed
+        ? `${def.name} · 固定 ${fixed.join('×')}`
+        : `${def.name} · ${SIZE_LABEL[cur]} ${dimsForWidget(w).join('×')}`
+    }
+  ];
 
-  for (const k of sizesOf(w.kind)) {
+  for (const k of fixed ? [] : sizesOf(w.kind)) {
     const [sw, sh] = dimsForWidget(w, k);
     items.push({
       label: `${SIZE_LABEL[k]}　${sw}×${sh}`,
@@ -488,8 +542,10 @@ function openCardMenu(el, w, x, y) {
 /** 换档位：尺寸、位置、内容一起重排。
  *  位置也顺手夹回屏幕内——大号比中号高 60px，贴着底边的卡片会掉出去。 */
 function setCardSize(el, w, size) {
+  // 固定尺寸的组件没有「换档」这回事
+  if (REGISTRY[w.kind]?.fixed) return;
   if (!sizesOf(w.kind).includes(size) || w.size === size) return;
-  const [nw, nh] = dimsOf(size);
+  const [nw, nh] = dimsForWidget(w, size);
   w.size = size;
   w.w = nw;
   w.h = nh;
@@ -697,13 +753,13 @@ function addWidget(kind, size, material, opts = {}) {
     if (!opts.hidden) old.visible = true;
     renderWidgets();
     save();
-    if (!opts.hidden) toast(`已添加「${def.name}」${SIZE_LABEL[old.size || 'm']}号`);
+    if (!opts.hidden) toast(def.fixed ? `已添加「${def.name}」` : `已添加「${def.name}」${SIZE_LABEL[old.size || 'm']}号`);
     return;
   }
   // 组件库按档位分组列出，点的是「哪个组件的哪一档」，别一律按默认档加
   const want = sizesOf(kind).includes(size) ? size : def.def || 'm';
-  // perf 的宽度跟指标数走，其余组件仍按档位固定尺寸
-  const [w, h] = kind === 'perf' ? perfDims((opts.metrics || []).length) : dimsOf(want);
+  // perf 的宽度跟指标数走，音乐卡尺寸固定，其余组件仍按档位
+  const [w, h] = dimsForWidget({ kind, metrics: opts.metrics }, want);
   let spot;
   if (opts.anchor === 'top-center') {
     const pad = 4 * GRID;
@@ -732,7 +788,7 @@ function addWidget(kind, size, material, opts = {}) {
   S.cfg.widgets.push(widget);
   renderWidgets();
   save();
-  if (!opts.hidden) toast(`已添加「${def.name}」${SIZE_LABEL[want]}号`);
+  if (!opts.hidden) toast(def.fixed ? `已添加「${def.name}」` : `已添加「${def.name}」${SIZE_LABEL[want]}号`);
 }
 
 function removeWidget(id) {
@@ -1482,6 +1538,9 @@ function onConfigChanged(cfg) {
   S.cfg.material = cfg.material || 'glass';
   S.cfg.corners = cfg.corners || 'continuous';
   S.cfg.perf_admin = !!cfg.perf_admin;
+  S.cfg.lyric_now = cfg.lyric_now || '';
+  S.cfg.lyric_side = cfg.lyric_side || '';
+  applyLyricColors();
 
   // 天气卡换了绑定地区：后端只改了 widgets[].weather_region，桌面这边跟着换数据源
   if (Array.isArray(cfg.widgets)) {
@@ -1878,8 +1937,28 @@ function bindGlobalEvents() {
     for (const m of S.mounted.values()) m.inst?.metrics?.(e.payload);
   });
 
-  listen('weather', (e) => applyWeather(e.payload));
-  listen('weather:error', (e) => {
+  // 音乐卡的三路数据：播放状态（约 1s 一拍）、歌词（换歌时查一次）、
+  // 音频电平（播放中约 30Hz；静音时后端会自动降到 5Hz）
+  listen('music', (e) => {
+    S.music = e.payload || null;
+    for (const m of S.mounted.values()) m.inst?.music?.(S.music);
+  });
+  listen('music:level', (e) => {
+    for (const m of S.mounted.values()) m.inst?.level?.(e.payload);
+  });
+  listen('music:lyric', (e) => {
+    const p = e.payload;
+    if (S.music && p && p.id === S.music.lyric_id) S.music.lyric = p.lines || [];
+    for (const m of S.mounted.values()) m.inst?.lyric?.(p);
+  });
+  // 拖动进度：SMTC 可能拒绝，卡片用它把乐观进度弹回并提示
+  listen('music:seek-result', (e) => {
+    const p = e.payload;
+    for (const m of S.mounted.values()) m.inst?.seekResult?.(p);
+    if (p && p.ok === false) toast('这个播放器不支持拖动进度');
+  });
+
+  listen('weather', (e) => applyWeather(e.payload));  listen('weather:error', (e) => {
     const region = e.payload?.region || '';
     for (const [id, m] of S.mounted) {
       const wc = (S.cfg?.widgets || []).find((x) => x.id === id);

@@ -29,6 +29,28 @@ pub fn dims(size: &str) -> (f64, f64) {
     }
 }
 
+/// 音乐卡：尺寸不跟三档走，而是一个固定的横向长条。
+///
+/// 三段式（跳动音符 / 歌词 / 播放控制）上下叠放，210 宽的一行只放得下十来个字，
+/// 歌词基本没法看；所以单独给一块 642×102：宽是 6 的整数倍（吸附网格对得上），
+/// 高正好等于中号卡，同一行里跟其它卡片齐平。
+pub const MUSIC_W: f64 = 642.0;
+pub const MUSIC_H: f64 = 102.0;
+
+/// 固定尺寸的组件在这里登记（kind → 宽高）。没登记的走三档 `dims(size)`。
+/// 前端 widgets.js 的 REGISTRY[*].fixed 是同一套数，`npm run check:dims` 会核对。
+pub fn fixed_dims(kind: &str) -> Option<(f64, f64)> {
+    match kind {
+        "music" => Some((MUSIC_W, MUSIC_H)),
+        _ => None,
+    }
+}
+
+/// 组件实际尺寸：固定尺寸的组件不受档位影响，其余按档位（perf 另有自己的算法）。
+pub fn dims_for(kind: &str, size: &str) -> (f64, f64) {
+    fixed_dims(kind).unwrap_or_else(|| dims(size))
+}
+
 /// 某个组件允许的尺寸档位。
 ///
 /// v0.7 起除备忘录外一律取消「大」：210×126 在桌面上太占地方，而多出来的
@@ -37,7 +59,9 @@ pub fn dims(size: &str) -> (f64, f64) {
 pub fn sizes_for(kind: &str) -> &'static [&'static str] {
     match kind {
         "notes" => &["m", "l"],
-        "launcher" | "calendar" | "perf" => &["m"],
+        // 音乐卡的尺寸是固定的（见 fixed_dims），档位只是占位：留着 "m" 是为了
+        // 配置里的 size 字段永远有合法值，右键菜单/组件库也不会出现换尺寸的入口
+        "launcher" | "calendar" | "perf" | "music" => &["m"],
         _ => &["s", "m"],
     }
 }
@@ -236,6 +260,20 @@ pub struct Config {
     /// 系统入口组件的 10 个常用位，存入口 id。全局共用一份，控制中心可编辑。
     #[serde(default = "d_launcher_favorites")]
     pub launcher_favorites: Vec<String>,
+    /// 音乐卡绑定的播放器：SMTC 的 AUMID（也可能是可执行文件路径）。
+    /// 空 = 自动匹配——谁在放就控制谁，同等情况下优先认得的音乐播放器。
+    #[serde(default)]
+    pub music_source: String,
+    /// 音乐卡歌词配色：正在播放的一句 / 前后两句，#rrggbb。
+    /// 空 = 跟随当前材质的文字色，不写死颜色。
+    #[serde(default)]
+    pub lyric_now: String,
+    #[serde(default)]
+    pub lyric_side: String,
+    /// 用户手动选中的歌词候选：键是「歌名|歌手」，值是 `LyricCandidate.id`。
+    /// 删掉某个键 = 这首歌恢复自动匹配。
+    #[serde(default)]
+    pub lyric_picks: BTreeMap<String, String>,
 }
 
 fn d_material() -> String {
@@ -319,13 +357,28 @@ impl Config {
             perf_admin: false,
             notes: BTreeMap::new(),
             launcher_favorites: d_launcher_favorites(),
+            music_source: String::new(),
+            lyric_now: String::new(),
+            lyric_side: String::new(),
+            lyric_picks: BTreeMap::new(),
         }
     }
 }
 
+/// 歌词配色只接受 `#rrggbb`，空串表示跟随材质。
+/// 取色器给的格式是固定的，但配置文件是文本，手改/老版本都要兜住。
+fn normalize_color(s: &mut String) {
+    let v = s.trim().to_ascii_lowercase();
+    let ok = v.is_empty()
+        || (v.len() == 7
+            && v.starts_with('#')
+            && v[1..].bytes().all(|b| b.is_ascii_hexdigit()));
+    *s = if ok { v } else { String::new() };
+}
+
 fn widget(kind: &str, x: f64, y: f64) -> WidgetCfg {
     let size = default_size(kind).to_string();
-    let (w, h) = dims(&size);
+    let (w, h) = dims_for(kind, &size);
     WidgetCfg {
         id: format!("{kind}-{}", next_seq()),
         kind: kind.into(),
@@ -578,13 +631,14 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
         if !allowed.contains(&w.size.as_str()) {
             w.size = default_size(&w.kind).to_string();
         }
-        // perf 是动态尺寸：宽度跟指标数走，不能被 dims(size) 拉回中号固定宽
+        // perf 是动态尺寸：宽度跟指标数走，不能被 dims(size) 拉回中号固定宽；
+        // 音乐卡是固定尺寸，同样不看档位
         let (cw, ch) = if w.kind == "perf" {
             // 温度是主指标的开关，不是一列：先把老配置里的独立温度键拆掉再算列数
             normalize_perf_metrics(&mut w.metrics, &mut w.perf_temps);
             perf_dims(w.metrics.len())
         } else {
-            dims(&w.size)
+            dims_for(&w.kind, &w.size)
         };
         w.w = cw;
         w.h = ch;
@@ -637,6 +691,30 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
 
     // 常用项只能来自白名单，最多 10 个；后端命令值允许改它，这里兜住脏配置
     crate::launcher::normalize_favorites(&mut cfg.launcher_favorites);
+
+    // 音乐绑定是个外部标识（AUMID / 路径），没有白名单可查——只做长度和空白兜底。
+    // 指向的播放器不在了也不用清空：后端匹配不到会自动落回「自动」，
+    // 用户下次打开那个播放器还能接上。
+    cfg.music_source = cfg.music_source.trim().chars().take(260).collect();
+    normalize_color(&mut cfg.lyric_now);
+    normalize_color(&mut cfg.lyric_side);
+
+    // 手动选过的歌词：键和值都来自外部配置/命令，只留非空且有长度上限的条目。
+    // BTreeMap 没有插入顺序，超限就按 key 顺序丢，保证数量有界即可。
+    let picks = std::mem::take(&mut cfg.lyric_picks);
+    for (mut key, mut id) in picks {
+        key = key.trim().chars().take(200).collect();
+        id = id.trim().chars().take(120).collect();
+        if !key.is_empty() && !id.is_empty() {
+            cfg.lyric_picks.insert(key, id);
+        }
+    }
+    while cfg.lyric_picks.len() > 64 {
+        let Some(key) = cfg.lyric_picks.keys().next().cloned() else {
+            break;
+        };
+        cfg.lyric_picks.remove(&key);
+    }
 }
 
 #[cfg(test)]
@@ -683,6 +761,55 @@ mod tests {
         assert_eq!((w.w, w.h), perf_dims(3));
         assert_eq!(w.w, 4.0 * PERF_CELL, "3 个指标 + 一列固定时间 = 4 列");
         assert_eq!(w.h, PERF_ROW_H, "高度贴着四行内容走，不随指标数变");
+    }
+
+    #[test]
+    fn normalize_keeps_music_widget_at_its_fixed_size() {
+        let mut c = sample();
+        c.widgets.push(WidgetCfg {
+            id: "music-1".into(),
+            kind: "music".into(),
+            x: 186.0,
+            y: 600.0,
+            // 脏数据写了个别的档位：固定尺寸组件不该被档位带偏
+            size: "s".into(),
+            w: 210.0,
+            h: 102.0,
+            material: String::new(),
+            metrics: Vec::new(),
+            perf_temps: Vec::new(),
+            weather_region: String::new(),
+            visible: true,
+        });
+        normalize(&mut c, 1920.0, 1080.0);
+        let w = c.widgets.last().unwrap();
+        assert_eq!((w.w, w.h), (MUSIC_W, MUSIC_H));
+        assert_eq!(w.size, "m", "档位只当占位值归一，不影响实际宽高");
+        assert_eq!(MUSIC_W as i64 % GRID as i64, 0, "宽度必须落在吸附网格上");
+    }
+
+    #[test]
+    fn lyric_colors_only_accept_hex_or_empty() {
+        let mut c = sample();
+        c.lyric_now = " #FF00AA ".into();
+        c.lyric_side = "rgb(1,2,3)".into();
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.lyric_now, "#ff00aa");
+        assert_eq!(c.lyric_side, "", "非法配色清空，回落到材质自带颜色");
+    }
+
+    #[test]
+    fn lyric_picks_keep_only_valid_song_and_candidate_ids() {
+        let mut c = sample();
+        c.lyric_picks.insert(" 晴天|周杰伦 ".into(), " netease:123 ".into());
+        c.lyric_picks.insert("晴天|周杰伦".into(), "".into());
+        c.lyric_picks.insert("".into(), "qq:abc".into());
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.lyric_picks.len(), 1);
+        assert_eq!(
+            c.lyric_picks.get("晴天|周杰伦").map(String::as_str),
+            Some("netease:123")
+        );
     }
 
     #[test]

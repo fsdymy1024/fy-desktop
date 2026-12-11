@@ -14,6 +14,7 @@ pub mod geo;
 pub mod http;
 pub mod launcher;
 pub mod monitor;
+pub mod music;
 pub mod sensors;
 pub mod state;
 pub mod sysinfo;
@@ -68,9 +69,10 @@ pub fn begin_shutdown() {
 }
 
 /// 各组件的默认尺寸（设计像素）。
-/// 现在只作为「预设档位」的推导结果存在：小 102×102、中 210×102、大 210×126。
+/// 现在只作为「预设档位」的推导结果存在：小 102×102、中 210×102、大 210×126；
+/// 固定尺寸的组件（音乐卡）直接看 `config::fixed_dims`。
 pub fn widget_size(kind: &str) -> (f64, f64) {
-    config::dims(config::default_size(kind))
+    config::dims_for(kind, config::default_size(kind))
 }
 
 pub fn run() {
@@ -159,6 +161,13 @@ pub fn run() {
             commands::quit_app,
             commands::dev_dump,
             commands::sys_info,
+            commands::music_snapshot,
+            commands::music_sessions,
+            commands::music_control,
+            commands::set_music_source,
+            commands::set_lyric_colors,
+            commands::music_lyric_candidates,
+            commands::set_lyric_pick,
         ])
         .setup(|app| {
             // 授权只活到进程退出：上次留下的 perf_admin=true 不能让这次界面
@@ -334,6 +343,7 @@ pub fn run() {
 
             monitor::spawn(app.handle().clone());
             weather::spawn(app.handle().clone());
+            music::spawn(app.handle().clone());
             update::spawn_auto_check(app.handle().clone());
             window::spawn_hit_guard(app.handle().clone());
 

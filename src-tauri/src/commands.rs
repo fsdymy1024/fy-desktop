@@ -1208,6 +1208,110 @@ pub fn sys_info() -> crate::sysinfo::SysInfo {
     crate::sysinfo::collect()
 }
 
+/* ---------------------------- 音乐卡片 ----------------------------
+   采集在 music.rs 的后台线程里跑，这里只做「读缓存 / 入队 / 写绑定」。
+   播放控制不直接调 WinRT：SMTC 对象始终待在那一个线程里，
+   命令只把动作排进队列并唤醒它，避免跨套间调用。 */
+
+#[tauri::command]
+pub fn music_snapshot() -> Option<crate::music::MusicSnapshot> {
+    crate::music::snapshot()
+}
+
+/// 控制中心「音乐控制」页的播放器列表
+#[tauri::command]
+pub fn music_sessions() -> Vec<crate::music::MusicSession> {
+    crate::music::sessions()
+}
+
+#[tauri::command]
+pub fn music_control(action: String, position: Option<i64>) -> Result<(), String> {
+    let a = match action.as_str() {
+        "toggle" => crate::music::Action::Toggle,
+        "next" => crate::music::Action::Next,
+        "prev" => crate::music::Action::Prev,
+        "seek" => crate::music::Action::Seek(position.unwrap_or(0).max(0)),
+        other => return Err(format!("未知的音乐操作：{other}")),
+    };
+    crate::music::request(a);
+    Ok(())
+}
+
+/// 绑定（或解绑）音乐卡要控制的播放器。空串 = 自动匹配。
+#[tauri::command]
+pub fn set_music_source(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source: String,
+) -> Result<(), String> {
+    let design = *crate::state::lock(&state.design);
+    state.with_config(|c| {
+        c.music_source = source;
+        crate::config::normalize(c, design.0, design.1);
+    });
+    // 换绑后立刻重读一次，卡片不必等下一个轮询周期才换播放器
+    crate::music::request(crate::music::Action::Refresh);
+    broadcast_config(&app);
+    Ok(())
+}
+
+/// 音乐卡歌词配色。空串 = 跟随材质；具体校验交给 config::normalize。
+#[tauri::command]
+pub fn set_lyric_colors(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    now: String,
+    side: String,
+) -> Result<(), String> {
+    let design = *crate::state::lock(&state.design);
+    state.with_config(|c| {
+        c.lyric_now = now;
+        c.lyric_side = side;
+        crate::config::normalize(c, design.0, design.1);
+    });
+    broadcast_config(&app);
+    Ok(())
+}
+
+/// 控制中心读取当前歌曲的歌词候选。缓存空时起后台检索，
+/// 结果通过 `music:lyric-candidates` 事件补推。
+#[tauri::command]
+pub fn music_lyric_candidates(
+    app: AppHandle,
+    title: String,
+    artist: String,
+) -> Vec<crate::music::LyricCandidate> {
+    crate::music::ensure_lyric_candidates(app, &title, &artist)
+}
+
+/// 手动切换歌词候选。`key` 是「歌名|歌手」，`candidate_id` 空 = 恢复自动匹配。
+#[tauri::command]
+pub fn set_lyric_pick(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    key: String,
+    candidate_id: String,
+) -> Result<(), String> {
+    let design = *crate::state::lock(&state.design);
+    let lines = crate::music::apply_lyric_pick(&key, &candidate_id);
+    state.with_config(|c| {
+        if candidate_id.is_empty() {
+            c.lyric_picks.remove(&key);
+        } else {
+            c.lyric_picks.insert(key.clone(), candidate_id.clone());
+        }
+        crate::config::normalize(c, design.0, design.1);
+    });
+    if let Some(lines) = lines {
+        let _ = app.emit(
+            "music:lyric",
+            serde_json::json!({ "id": key, "lines": lines }),
+        );
+    }
+    broadcast_config(&app);
+    Ok(())
+}
+
 fn now_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

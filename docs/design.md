@@ -609,6 +609,77 @@ Chromium 111 / Safari 16.4 起才有这个语法，`CSS.supports` 探测不到�
 列宽与列高分别写在 `config.rs` 的 `PERF_CELL` / `PERF_ROW_H` 和 `widgets.js` 的同名常量里，
 `npm run check:dims` 会断言两边一致——这一组数决定后端怎么排、前端怎么画，错一位就错位。
 
+### 4.3.11 音乐控制卡片（v1.11）
+
+一个**固定尺寸**的横条：642×102，不参与小/中/大三档。理由很直接——三段式上下叠放，
+中号 210 宽的一行只放得下十来个汉字，歌词等于没有；而 642 仍是吸附网格 6 的整数倍，
+高度又正好等于中号卡，所以它跟别的卡片放在同一行时边缘是齐的。
+
+固定尺寸在两处登记：`config::fixed_dims()` 与 `REGISTRY[kind].fixed`。
+后端 `normalize` 用它重算 `w/h`，前端 `dimsForWidget()` 用它决定卡片宽高、右键菜单
+和「添加组件」的行为；`npm run check:dims` 断言 `MUSIC_W` / `MUSIC_H` 两端一致。
+右键菜单不出现三个尺寸档，控制中心的档位按钮换成一句「固定 642×102」——
+三个全禁用的按钮看着像坏了。
+
+**三段各定高**（26 + 3 + 28 + 3 + 27 = 87，落进 102 高扣掉内边距后的内高）：
+上排音符、中排信息与控制、下排歌词，谁都不会把别人挤出卡片。卡片本身没有边框，
+`.surface` 的 `--edge` 内描边也一起去掉——它是桌面上的一条信息带，不是一块面板。
+底纹不是径向渐隐，也不铺满整卡：只保留一条矩形材质带，上沿 = 音符底端基准上 3px
+（卡片 y=31），下沿 = 歌词行底边（y=95，留 7px 内边距），左右各留 8px。
+毛玻璃底图、白膜与噪点一起裁进这条带；音符主体仍不铺背景，歌词区域一并纳入。
+拖拽条只占内边距里的 6px。
+
+**音符不是预录动画**：后端用 WASAPI 回环抓默认渲染设备的声音（共享模式，免提权、不改音量），
+两级一阶低通分出低 / 中 / 高，算三段 RMS 后按 30Hz 推 `music:level`。前端把三段能量
+摊到铺满整行的 60 根柱子上（低 20 / 中 22 / 高 18），每根乘一个按位置变化的系数，
+相邻柱子不会整齐划一地一起升降；每帧只改 `transform: scaleY()`，不改高度，
+否则 60 根柱子重排会拖慢桌面层。上升快、回落慢，才像被鼓点打了一下。
+桌面上没有音乐卡时后端直接停掉采集——常驻应用不该为了一个不存在的组件一直占着音频设备。
+
+中排左边是歌名 - 歌手，两边各自省略号；右边是上一首 / 播放暂停 / 下一首 / 单曲循环和时间，
+进度条贴着这一排的底边，点一下跳转。点击先按落点做本地更新（进度与歌词立刻挪过去），
+等 SMTC 的下一拍真实位置回来再对齐；播放器若拒绝跳转，后端把 `music:seek-result`
+推回来，卡片立刻弹回真实进度并提示，不会停在假位置上。
+
+**播放状态与控制走 SMTC**，不给每家播放器写驱动：QQ音乐、网易云音乐、酷狗、Spotify
+都实现了 `GlobalSystemMediaTransportControlsSession`。两个细节：
+
+- 命令**不直接调 WinRT**，只入队 + 唤醒状态线程。SMTC 对象因此永远待在一个线程里，
+  不用处理 COM 套间；点暂停也能立刻生效，不必等满一个 600ms 轮询周期。
+- 拖进度的毫秒数是「相对曲首」，而 `TryChangePlaybackPositionAsync` 收的是时间线绝对刻度，
+  要先加会话的 `StartTime` 再乘 10000（100ns tick）。返回 `bool` 表示播放器是否接受，
+  不再丢弃：拒绝时回弹进度并提示，而不是点了没动静。
+- 一个会话都没有时返回**空快照**而不是 `Err`：返回错误会让上层把会话管理器丢掉重建，
+  播放器全关着的机器上就是每 600ms 白重建一次。
+
+进度用「快照 + 本地时钟」补齐：SMTC 的位置是播放器周期性汇报的，两拍之间会停住，
+不补的话进度条和歌词每 600ms 顿一下。
+
+**歌词**按「歌名 + 歌手」查网易云公开接口（搜索 → LRC），失败再试 QQ音乐，
+都没有就显示「暂无歌词」。现在一次搜索会把两家结果合并、去重、按歌名/歌手贴合度与
+搜索先后打分，取最多三条带 LRC 的候选；请求在独立线程里跑，网络慢不拖住按钮。
+结果按「歌名|歌手」缓存 32 首正文、12 首候选，切回同一首歌不再联网；
+候选另外通过 `music:lyric-candidates` 推给控制中心。下排歌词是一整条向左滚动的带子：
+上一句 / 当前句 / 下一句紧挨着排，只用约两三个空格的间距，三句统一 13px，不再放大当前句。
+高亮窗口固定在正中，只露出当前句对应的文字；当前句字数不同，窗口宽度跟着平滑变化。
+裁剪窗口独立在滚动轨道外层，不跟着 `translateX` 移动，所以中间那句始终是正在播放的一句。
+颜色由 `lyric_now` / `lyric_side` 定义，换句只滚动文本、不改字号，
+`prefers-reduced-motion` 下关闭过渡。
+
+歌词颜色可单独定义：`Config::lyric_now` / `lyric_side` 存 `#rrggbb`，空串表示跟随材质。
+主窗口启动时和收到 `config:changed` 时都会调 `applyLyricColors()`：有值就写到根节点
+`--mc-lyric-now` / `--mc-lyric-side`，没值就删掉变量，CSS 分别回落到 `var(--ink)` /
+`var(--ink3)`。控制中心的「歌词配色」选色后调用 `set_lyric_colors` 并广播配置，
+「恢复默认」写回两个空串；手改配置里的非法值会在 `normalize` 时清空。
+
+材质与控制中心沿用既有体系：卡片只走 `buildCard`，`data-material` 与圆角变量自动生效，
+额外只需要一段色谱配色（`--mc-accent` 跟着 `--tint-2` 走）。这张卡不进「添加组件」画廊，
+`ORDER` 里没有 `music`。控制中心的「音乐控制」页放在「桌面」组、天气地区之后，
+用 `music_desktop` 开关控制桌面显示（没有卡就建一张，按开关决定 `visible`），
+页面里列会话、写 `Config::music_source`（空 = 自动），并管理上面的歌词配色。
+「歌词匹配」区列出自动匹配与最多三条候选；选中后把 `LyricCandidate.id` 写进
+`Config::lyric_picks[歌名|歌手]`，桌面卡立刻换正文；点「自动匹配」删掉该键，回到打分第一。
+
 ### 4.4 分组的格子系统
 
 收纳面板内部是 **6 列**网格（`organizer.js` 的 `COLS`），单元格是**正方形**
@@ -721,6 +792,7 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
 │ window.rs     铺满、穿透守卫、置顶/回底                              │
 │ monitor.rs    系统与网络采样（1s 心跳，emit("metrics")）             │
 │ weather.rs    天气双源（15min，emit("weather")）                     │
+│ music.rs      媒体会话 + 音频回环电平 + 歌词（emit("music"/"music:level")）│
 │ autostart.rs  开机自启（HKCU）                                       │
 │ tray.rs       托盘菜单（emit("tray:open-menu")）                     │
 │ desktop/      扫描、移动、图标、抓屏                                 │
@@ -750,8 +822,12 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
 | `glass_snapshot` | → | 抓屏，返回 1/3 降采样的 base64 底图（模糊由前端 CSS 做） |
 | `set_autostart` | → | 开关开机自启 |
 | `weather_now` / `weather_refresh` | → | 取缓存 / 主动刷新 |
+| `music_snapshot` / `music_sessions` | → | 最近一帧播放状态（含歌词）/ 当前检测到的播放器会话 |
+| `music_control` / `set_music_source` | → | 播放/暂停、上下首、跳转（入队后由状态线程执行）/ 绑定播放器（空 = 自动） |
+| `music_lyric_candidates` / `set_lyric_pick` | → | 取当前歌的歌词候选（缓存空则后台检索）/ 手动切换候选（空 id = 恢复自动） |
 | `set_material` / `set_corners` / `quit_app` / `dev_dump` | → | 材质、圆角预设、退出、诊断 |
 | `metrics` / `weather` / `tray:open-menu` / `autostart:changed` / `tauri://drag-drop` | ← | 后端推送 |
+| `music` / `music:level` / `music:lyric` / `music:lyric-candidates` | ← | 后端推送：播放状态（换歌时带歌词）、音频三段电平（约 20Hz）、异步查到的歌词、最多三条候选 |
 | `hub:intent` / `hub:action` / `config:changed` / `desktop:changed` / `glass:update` | ← | 后端推送（窗口之间转发，见 4.3.6） |
 
 ### 6.2 配置
@@ -769,6 +845,10 @@ Tauri 的 `set_ignore_cursor_events(true)` 没有 Electron 的 `forward: true`�
   "autostart": true,
   "weather": { "lat": 31.23, "lon": 121.47, "city": "上海" },
   "launcher_favorites": ["settings", "display", "sound", "wifi", "mstsc", "notepad", "calc", "taskmgr", "snip", "cleanmgr"],
+  "music_source": "",             // 空 = 自动匹配播放器
+  "lyric_now": "",                // 空 = 跟随材质文字色
+  "lyric_side": "",
+  "lyric_picks": {},              // 「歌名|歌手」→ 候选 id；删掉该键即恢复自动
   "widgets": [
     // size 是档位，w/h 由它推出（小 102×102 / 中 210×102 / 大 210×126）
     { "id": "weather-1", "kind": "weather", "x": 186, "y": 42, "size": "m", "w": 210, "h": 102, "material": "", "visible": true },

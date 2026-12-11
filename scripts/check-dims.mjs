@@ -45,7 +45,10 @@ const checks = [
   ['GRID / GAP（网格 = 最小缝隙）', rsEnv.GRID, jsEnv.GAP],
   // 性能卡：列宽决定「后端排多宽、前端画多宽」，高决定热区，两边必须同一套数
   ['PERF_CELL（性能卡列宽）', expr(rs, 'PERF_CELL', rsEnv), expr(js, 'PERF_CELL', jsEnv)],
-  ['PERF_ROW_H（性能卡列高）', expr(rs, 'PERF_ROW_H', rsEnv), expr(js, 'PERF_ROW_H', jsEnv)]
+  ['PERF_ROW_H（性能卡列高）', expr(rs, 'PERF_ROW_H', rsEnv), expr(js, 'PERF_ROW_H', jsEnv)],
+  // 音乐卡是固定尺寸，不受三档影响：宽高两边各写一份，漂了就是「热区不跟着画」
+  ['MUSIC_W（音乐卡宽）', expr(rs, 'MUSIC_W', rsEnv), expr(js, 'MUSIC_W', jsEnv)],
+  ['MUSIC_H（音乐卡高）', expr(rs, 'MUSIC_H', rsEnv), expr(js, 'MUSIC_H', jsEnv)]
 ];
 
 let bad = 0;

@@ -42,6 +42,10 @@
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="5.8" cy="5.8" r="2.3"/><path d="M5.8 1.6v1.2M1.6 5.8h1.2M8.8 2.8l-.8.8M8.8 8.8l-.8-.8"/><path d="M8.4 13.2a2.4 2.4 0 0 1 .4-4.7 3 3 0 0 1 5.7.7 2 2 0 0 1-.3 4z"/></svg>
           天气地区<span class="badge" id="nav-weather">0</span>
         </button>
+        <button class="nav" data-view="music">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12.2V4l7-1.6V10.6"/><circle cx="4.4" cy="12.4" r="1.7"/><circle cx="11.4" cy="10.8" r="1.7"/></svg>
+          音乐控制
+        </button>
 
         <div class="navlab">应用</div>
         <button class="nav" data-view="launcher">
@@ -204,6 +208,59 @@
             <div class="hintline">
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 7.4v3.4M8 5.2v.2" stroke-linecap="round"/></svg>
               在「我的组件」点天气卡的「切换地区」，或直接双击桌面上的天气卡，即可给每张卡单独选地区；删掉某个地区后，用它的卡会自动回到第一个地区。
+            </div>
+          </div>
+        </section>
+
+        <!-- ========== 音乐控制 ========== -->
+        <section class="page page-music">
+          <div class="head">
+            <div>
+              <h2>音乐控制</h2>
+              <p>选桌面音乐卡要控制的播放器。QQ音乐、网易云音乐、酷狗、Spotify 这些开着就会出现在下面，不用填路径。</p>
+            </div>
+            <div class="acts">
+              <button class="btn ghost" data-act="music-refresh">重新检测</button>
+            </div>
+          </div>
+          <div class="scroll settings">
+            <div class="setcard">
+              <div class="sc-head"><b>桌面显示</b><em id="music-desktop-note">—</em></div>
+              <div class="srow2 oneline">
+                <div class="lab">显示音乐控制卡片<small>642×102 的横条；关掉只是藏起来，歌词配色与播放器绑定都保留</small></div>
+                <div class="right"><span class="switch" data-switch="music_desktop" role="switch" tabindex="0" aria-label="桌面显示音乐控制"></span></div>
+              </div>
+            </div>
+            <div class="setcard">
+              <div class="sc-head"><b>播放器绑定</b><em id="music-mode">自动匹配</em></div>
+              <div id="music-list"></div>
+            </div>
+            <div class="setcard">
+              <div class="sc-head"><b>歌词匹配</b><em id="lyric-match-note">自动匹配</em></div>
+              <div id="lyric-candidates"></div>
+            </div>
+            <div class="setcard">
+              <div class="sc-head"><b>歌词配色</b><em id="lyric-color-note">跟随材质</em></div>
+              <div class="srow2 oneline">
+                <div class="lab">正在播放的一句<small>默认用卡片文字色，字号也更大</small></div>
+                <div class="right"><input type="color" data-lyric-color="now" value="#ffffff" aria-label="当前句歌词颜色"></div>
+              </div>
+              <div class="srow2 oneline">
+                <div class="lab">上一句 / 下一句<small>默认用辅助文字色</small></div>
+                <div class="right"><input type="color" data-lyric-color="side" value="#9aa3b2" aria-label="前后句歌词颜色"></div>
+              </div>
+              <div class="srow2 oneline">
+                <div class="lab">恢复默认<small>清空自定义颜色，继续跟着材质走</small></div>
+                <div class="right"><button class="btn sm ghost" data-act="lyric-color-reset">恢复默认</button></div>
+              </div>
+            </div>
+            <div class="setcard">
+              <div class="sc-head"><b>当前播放</b><em id="music-state">—</em></div>
+              <div id="music-now"></div>
+            </div>
+            <div class="hintline">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 7.4v3.4M8 5.2v.2" stroke-linecap="round"/></svg>
+              走 Windows 自带的媒体会话（SMTC）：播放器开着就能被接管，绑定的播放器退出后会临时落回「自动匹配」，回来再自动接上。歌词按歌名与歌手在线匹配，查不到时不显示歌词。
             </div>
           </div>
         </section>

@@ -25,6 +25,8 @@ sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 auto-launch = "0.6"
+# SMTC（媒体会话）的异步接口返回 IAsyncOperation，阻塞等它完成要看 Async::join
+windows-future = "0.3"
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_UI_Shell",
@@ -55,6 +57,10 @@ windows = { version = "0.62", features = [
   "Win32_System_Ole",
   "Win32_System_Variant",
   "Win32_System_Rpc",
+  # 音乐卡：SMTC 会话（播放状态 / 控制 / 曲目）与 WASAPI 回环电平
+  "Media_Control",
+  "Foundation_Collections",
+  "Win32_Media_Audio",
 ] }
 
 [profile.release]

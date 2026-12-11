@@ -52,6 +52,12 @@ export const SIZE_DIMS = {
 export const SIZE_LABEL = { s: '小', m: '中', l: '大' };
 export const dimsOf = (size) => SIZE_DIMS[size] || SIZE_DIMS.m;
 
+/** 音乐卡：尺寸不跟三档走，固定 642×102（和后端 config.rs 的 MUSIC_W / MUSIC_H 同源）。
+ *  三段式上下叠放，210 宽的一行只放得下十来个字，歌词看不见；宽条才能边放歌边看词。
+ *  宽是吸附网格 6 的整数倍，高正好等于中号卡，跟其它卡片同一行也能齐平。 */
+export const MUSIC_W = 642;
+export const MUSIC_H = 102;
+
 /** perf 卡片：每列宽度固定 = PERF_CELL，卡片宽 = 列宽之和。
  *  最左侧永远有一列时间（不可增删），所以列数 = 指标数 + 1。
  *  和 config.rs 的 perf_dims() 是同一套数。 */
@@ -809,6 +815,333 @@ export const REGISTRY = {
     }
   },
 
+  /* ---------------- 音乐控制 ---------------- */
+  /**
+   * 三段式：上面跳动音符、中间歌词、下面播放控制。
+   *
+   * 数据全由后端推：`music(snap)` 是播放状态与曲目，`lyric({id, lines})` 是歌词，
+   * `level({low, mid, high})` 是 WASAPI 回环算出来的三段能量。
+   * 卡片自己不联网、不碰播放器，点击只是把动作交给后端。
+   */
+  music: {
+    kind: 'music',
+    name: '音乐控制',
+    desc: '跳动的音符、逐行歌词与播放控制',
+    sizes: ['m'],
+    // 尺寸固定：右键菜单不出现换尺寸，控制中心的档位按钮也不出现
+    fixed: [MUSIC_W, MUSIC_H],
+    def: 'm',
+    preview: () => `<b>♪</b><span>歌词 · 播放控制</span>`,
+    mount(body, ctx) {
+      const icon = {
+        prev: '<path d="M4 2.5v9M13 2.5L5.6 7 13 11.5z"/>',
+        next: '<path d="M12 2.5v9M3 2.5L10.4 7 3 11.5z"/>',
+        // 16×16 里按视觉重心居中：三角形的重心落在 x≈8，两条竖线对称夹着 x=8
+        play: '<path d="M5.5 3.2v9.6l7.8-4.8z"/>',
+        pause: '<path d="M5.4 3v10M10.6 3v10" stroke-width="2"/>',
+        repeat: '<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 6.3V5.4A1.9 1.9 0 0 1 6.3 3.5h5.4a1.9 1.9 0 0 1 1.9 1.9v.5"/><path d="M11.6 9.7v.9a1.9 1.9 0 0 1-1.9 1.9H4.3a1.9 1.9 0 0 1-1.9-1.9v-.5"/><path d="m10.6 2.3 1.9 1.6-1.9 1.6"/><path d="m5.4 10.5-1.9 1.6 1.9 1.6"/></g><text x="8" y="9.8" font-size="5.2" text-anchor="middle" fill="currentColor" stroke="none">1</text>'
+      };
+      body.innerHTML = `
+        <div class="mc">
+          <div class="mc-viz" aria-hidden="true">${'<i></i>'.repeat(60)}</div>
+          <div class="mc-mid">
+            <div class="mc-now"><b class="mc-title">未在播放</b><span class="mc-artist"></span></div>
+            <div class="mc-bar">
+              <button class="mc-btn" data-act="prev" title="上一首" aria-label="上一首">
+                <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.prev}</svg>
+              </button>
+              <button class="mc-btn play" data-act="toggle" title="播放 / 暂停" aria-label="播放或暂停">
+                <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.play}</svg>
+              </button>
+              <button class="mc-btn" data-act="next" title="下一首" aria-label="下一首">
+                <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.next}</svg>
+              </button>
+              <button class="mc-btn repeat" data-act="repeat" title="单曲循环" aria-label="单曲循环" aria-pressed="false">
+                <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.repeat}</svg>
+              </button>
+              <span class="mc-time num">0:00 / 0:00</span>
+            </div>
+            <div class="mc-prog" title="点一下跳转"><i></i></div>
+          </div>
+          <div class="mc-lyric">
+            <div class="lyric-track base" aria-hidden="true"><span class="ly"></span><span class="ly"></span><span class="ly"></span></div>
+            <div class="lyric-hl-window">
+              <div class="lyric-track hl" aria-hidden="true"><span class="ly"></span><span class="ly"></span><span class="ly"></span></div>
+            </div>
+          </div>
+        </div>`;
+
+      const viz = [...body.querySelectorAll('.mc-viz i')];
+      const title = body.querySelector('.mc-title');
+      const artist = body.querySelector('.mc-artist');
+      const lyricBox = body.querySelector('.mc-lyric');
+      const lyricTracks = [...body.querySelectorAll('.lyric-track')];
+      const baseLines = [...body.querySelectorAll('.lyric-track.base .ly')];
+      const hlLines = [...body.querySelectorAll('.lyric-track.hl .ly')];
+      const lnPrev = baseLines[0];
+      const lnCur = baseLines[1];
+      const lnNext = baseLines[2];
+      const btnPrev = body.querySelector('[data-act="prev"]');
+      const btnNext = body.querySelector('[data-act="next"]');
+      const btnPlay = body.querySelector('[data-act="toggle"]');
+      const btnRepeat = body.querySelector('[data-act="repeat"]');
+      const prog = body.querySelector('.mc-prog');
+      const progFill = prog.querySelector('i');
+      const time = body.querySelector('.mc-time');
+
+      let snap = null;
+      let basePos = 0;
+      let baseAt = performance.now();
+      let lyricId = '';
+      let lines = [];
+      let repeatOne = false;
+      let replayArmed = true;
+
+      // 歌词是一条向左滚动的带子：高亮窗口固定在中间，只随当前句字数变宽；
+      // 三句统一字号，不再放大当前句，也不做颜色交接动画。
+      const applyLyricText = (t) => {
+        const vals = [t.prev, t.cur, t.next];
+        vals.forEach((v, i) => {
+          if (baseLines[i]) baseLines[i].textContent = v;
+          if (hlLines[i]) hlLines[i].textContent = v;
+        });
+      };
+
+      const updateLyricTrack = () => {
+        if (!lyricBox || !lyricTracks.length) return;
+        const sync = () => {
+          const width = lyricBox.clientWidth;
+          if (!width) return;
+          // offsetLeft / offsetWidth 是布局值，不受当前 transform 影响；
+          // 用前一句宽度加 gap 估算会在缺句或字体未就绪时偏心。
+          const curW = lnCur.offsetWidth;
+          const center = lnCur.offsetLeft + curW / 2;
+          const shift = center - width / 2;
+          const safeW = Math.max(0, Math.min(width, curW + 12));
+          lyricBox.style.setProperty('--hl-w', `${safeW.toFixed(2)}px`);
+          lyricBox.style.setProperty('--hl-half', `${(safeW / 2).toFixed(2)}px`);
+          lyricTracks.forEach((t) => {
+            t.style.transform = `translateX(${(-shift).toFixed(2)}px)`;
+          });
+          if (!lyricBox.dataset.ready) lyricBox.dataset.ready = '1';
+        };
+        sync();
+        // 首次挂载或字体晚到时，下一帧再按真实布局校正一次
+        requestAnimationFrame(sync);
+      };
+
+      /* ---- 跳动音符：真实音频能量 → 铺满整行的竖条 ---- */
+      // 60 根柱子铺满一行：左边 20 根跟低频、中间 22 根跟中频、右边 18 根跟高频。
+      // 每根乘一个按位置变化的系数，相邻柱子不会整齐划一地一起升降。
+      const bandOf = (i) => (i < 20 ? 0 : i < 42 ? 1 : 2);
+      const gainOf = (i) => 0.55 + 0.45 * Math.abs(Math.sin(i * 0.53 + 0.4));
+      const target = new Array(viz.length).fill(0);
+      const cur = new Array(viz.length).fill(0);
+      let raf = 0;
+
+      const paintBars = () => {
+        let alive = false;
+        for (let i = 0; i < viz.length; i++) {
+          const goal = target[i];
+          // 上升快、回落慢：鼓点才打得出「跳」，静音时才慢慢塌下去
+          cur[i] += (goal - cur[i]) * (goal > cur[i] ? 0.5 : 0.12);
+          if (cur[i] < 0.004) cur[i] = 0;
+          if (cur[i] > 0) alive = true;
+          // 只动 transform，不改 height：60 根柱子每帧重排会拖慢桌面层
+          viz[i].style.transform = `scaleY(${(0.08 + cur[i] * 0.92).toFixed(3)})`;
+          viz[i].style.opacity = String(0.35 + cur[i] * 0.65);
+        }
+        raf = alive ? requestAnimationFrame(paintBars) : 0;
+      };
+      const kick = () => {
+        if (!raf) raf = requestAnimationFrame(paintBars);
+      };
+
+      const level = (l) => {
+        const band = [l?.low || 0, l?.mid || 0, l?.high || 0];
+        for (let i = 0; i < viz.length; i++) {
+          const v = band[bandOf(i)] * gainOf(i);
+          target[i] = v > 0.02 ? Math.min(1, v) : 0;
+        }
+        kick();
+      };
+
+      /* ---- 歌词：一行三句，三句紧挨着横排，只用两三个空格的间距；当前句仍突出 ---- */
+      const lyricAt = (ms) => {
+        if (!lines.length) return -1;
+        let lo = 0;
+        let hi = lines.length - 1;
+        let hit = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          if (lines[mid].t <= ms) {
+            hit = mid;
+            lo = mid + 1;
+          } else {
+            hi = mid - 1;
+          }
+        }
+        return hit;
+      };
+
+      const paintLyric = () => {
+        let prev = '';
+        let cur = '';
+        let next = '';
+        if (snap) {
+          if (!lines.length) {
+            cur = snap.title ? (snap.playing ? '正在找歌词…' : '暂无歌词') : '';
+          } else {
+            const at = lyricAt(posNow());
+            const i = at < 0 ? 0 : at;
+            prev = i > 0 ? lines[i - 1].s : '';
+            cur = lines[i]?.s || '';
+            next = lines[i + 1]?.s || '';
+          }
+        }
+        const target = { prev, cur, next };
+        if (
+          lnPrev.textContent !== target.prev ||
+          lnCur.textContent !== target.cur ||
+          lnNext.textContent !== target.next
+        ) {
+          applyLyricText(target);
+          updateLyricTrack();
+        }
+      };
+
+      const fmt = (ms) => {
+        const s = Math.max(0, Math.floor((ms || 0) / 1000));
+        return `${Math.floor(s / 60)}:${pad2(s % 60)}`;
+      };
+
+      // SMTC 的进度是播放器汇报的，两拍之间会停住；播放中按本地时钟补齐，
+      // 歌词和进度条才不会每 600ms 卡一下。
+      const posNow = () => (snap?.playing ? basePos + (performance.now() - baseAt) : basePos);
+
+      const paintProgress = () => {
+        const dur = snap?.dur || 0;
+        const pos = Math.min(posNow(), dur || posNow());
+        progFill.style.width = `${dur > 0 ? Math.min(100, (pos / dur) * 100) : 0}%`;
+        time.textContent = `${fmt(pos)} / ${fmt(dur)}`;
+      };
+
+      const paintButtons = () => {
+        const playing = !!snap?.playing;
+        btnPlay.innerHTML = `<svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${
+          playing ? icon.pause : icon.play
+        }</svg>`;
+        btnPrev.disabled = !snap?.prev;
+        btnNext.disabled = !snap?.next;
+        btnRepeat.classList.toggle('on', repeatOne);
+        btnRepeat.setAttribute('aria-pressed', String(repeatOne));
+        body.parentElement?.setAttribute('data-playing', playing ? '1' : '0');
+      };
+
+      const paintAll = () => {
+        title.textContent = snap?.title || '未在播放';
+        title.classList.toggle('dim', !snap?.title);
+        artist.textContent = snap?.title
+          ? [snap.artist, snap.app].filter(Boolean).join(' · ')
+          : '打开 QQ音乐 / 网易云音乐 即可接管';
+        paintButtons();
+        paintProgress();
+        paintLyric();
+      };
+
+      /* ---- 对外回调 ---- */
+      const music = (s) => {
+        snap = s || null;
+        basePos = snap?.pos || 0;
+        baseAt = performance.now();
+        if ((s?.lyric_id || '') !== lyricId) {
+          lyricId = s?.lyric_id || '';
+          lines = Array.isArray(s?.lyric) ? s.lyric : [];
+          replayArmed = true;
+        } else if (Array.isArray(s?.lyric) && s.lyric.length) {
+          // 同一首歌但后端这次带了歌词（缓存命中后补发）
+          lines = s.lyric;
+        }
+        if (!snap?.playing) level(null);
+        paintAll();
+      };
+
+      const lyric = (p) => {
+        if (!p || (p.id || '') !== lyricId) return; // 换歌了，旧歌词不要
+        lines = Array.isArray(p.lines) ? p.lines : [];
+        paintLyric();
+      };
+
+      const timer = setInterval(() => {
+        paintProgress();
+        paintLyric();
+        // 单曲循环：播到尾部就从头再来；手动上下首不受影响
+        const dur = snap?.dur || 0;
+        if (repeatOne && snap?.playing && dur > 0) {
+          const pos = posNow();
+          if (pos >= dur - 40 && replayArmed) {
+            replayArmed = false;
+            basePos = 0;
+            baseAt = performance.now();
+            ctx?.musicControl?.('seek', 0);
+          } else if (pos < dur / 2) {
+            replayArmed = true;
+          }
+        }
+      }, 250);
+
+      // 点按钮 / 点进度条：除了循环键，其它都只是把动作交给后端
+      body.querySelector('.mc-bar').addEventListener('click', (e) => {
+        e.stopPropagation();
+        const b = e.target.closest('[data-act]');
+        if (!b || b.disabled) return;
+        const act = b.dataset.act;
+        if (act === 'repeat') {
+          repeatOne = !repeatOne;
+          replayArmed = true;
+          paintButtons();
+          return;
+        }
+        ctx?.musicControl?.(act);
+      });
+      prog.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!snap?.dur) return;
+        const r = prog.getBoundingClientRect();
+        const ratio = Math.min(1, Math.max(0, (e.clientX - r.left) / (r.width || 1)));
+        const target = Math.round(snap.dur * ratio);
+        // SMTC 回报要等下一拍（最多 600ms），先在本地把进度画到点击处，
+        // 否则点了没动静就以为没生效；被播放器拒绝时 seekResult 会弹回去。
+        basePos = target;
+        baseAt = performance.now();
+        paintProgress();
+        paintLyric();
+        ctx?.musicControl?.('seek', target);
+      });
+
+      // 后端把 SMTC 的接受/拒绝结果推回来：拒绝说明这个播放器不支持拖进度，
+      // 立刻用最近一份真实快照把乐观更新弹回去，别停在假进度上。
+      const seekResult = (p) => {
+        if (p?.ok) return;
+        basePos = snap?.pos || 0;
+        baseAt = performance.now();
+        paintProgress();
+        paintLyric();
+      };
+
+      return {
+        music,
+        lyric,
+        level,
+        seekResult,
+        destroy() {
+          clearInterval(timer);
+          if (raf) cancelAnimationFrame(raf);
+        }
+      };
+    }
+  },
+
   /* ---------------- 游戏性能 ---------------- */
   perf: {
     kind: 'perf',
@@ -1021,4 +1354,5 @@ export const REGISTRY = {
 
 // 游戏性能是游戏场景的信息面板，尺寸/用途都和桌面组件不同，
 // 只在「游戏性能」页管理，不进「添加组件」画廊。
+// 音乐控制不进「添加组件」画廊：它在控制中心自己的「音乐控制」页里用开关显示/隐藏
 export const ORDER = ['weather', 'clock', 'calendar', 'system', 'network', 'launcher', 'notes', 'digital'];

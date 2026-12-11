@@ -382,6 +382,7 @@ body[data-page="widgets"] .page-widgets,
 body[data-page="gallery"] .page-gallery,
 body[data-page="groups"] .page-groups,
 body[data-page="weather"] .page-weather,
+body[data-page="music"] .page-music,
 body[data-page="prefs"] .page-prefs,
 body[data-page="launcher"] .page-launcher,
 body[data-page="perf"] .page-perf,
@@ -1056,6 +1057,17 @@ body[data-page="about"] .page-about {
   align-items: center;
   gap: 7px;
   flex: 0 0 auto;
+}
+
+/* 歌词配色的取色器：跟设置行同高，别让浏览器默认的厚边框破坏这一排 */
+.srow2 input[type="color"] {
+  width: 34px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
 }
 
 .srow2 .seg button {
