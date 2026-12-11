@@ -152,6 +152,8 @@ const H = {
   music: null,
   /// 本地曲库：tracks 是后端扫出来的曲目，scanning 时列表可能还是上一轮的
   musicLibrary: { tracks: [], scanning: false, error: '' },
+  /// 歌词目录：folders 是配置里的目录，save 是默认保存目录，count 是索引到的 .lrc 数
+  lyricDirs: { folders: [], save: '', count: 0, scanning: false },
   /// 歌词候选：null = 正在匹配；[] = 查完没有；对应 key 变了就重新拉
   lyricCandidates: null,
   lyricCandidateKey: ''
@@ -582,6 +584,7 @@ async function loadMusicPage() {
   }
   // 本地曲库只在本地模式下才有意义，别给系统模式白拉一次全量列表
   if (musicLocalMode()) await loadMusicLibrary();
+  await loadLyricDirs();
   await loadLyricCandidates();
   renderMusic();
 }
@@ -599,6 +602,56 @@ async function loadMusicLibrary() {
     H.musicLibrary = { tracks: [], scanning: false, error: String(e?.message || e) };
   }
   if (H.view === 'music') renderMusic();
+}
+
+/* ---- 歌词目录：优先从这里读 .lrc，保存歌词也写到这里 ---- */
+
+/** 拉一次歌词目录状态。扫描在后台跑，scanning 时 count 还是上一轮的数。 */
+async function loadLyricDirs() {
+  try {
+    const d = await invoke('music_lyric_dirs');
+    H.lyricDirs = {
+      folders: Array.isArray(d?.folders) ? d.folders : [],
+      save: d?.save || '',
+      count: Number(d?.count) || 0,
+      scanning: !!d?.scanning
+    };
+  } catch (e) {
+    H.lyricDirs = { folders: [], save: '', count: 0, scanning: false };
+  }
+  if (H.view === 'music') renderLyricDirs();
+}
+
+function renderLyricDirs() {
+  const box = $('#lyric-folders');
+  if (!box) return;
+  const { folders, save, count, scanning } = H.lyricDirs;
+  const note = $('#lyric-dir-note');
+  if (note) {
+    note.textContent = folders.length
+      ? `${folders.length} 个目录 · ${scanning ? '扫描中…' : `已索引 ${count} 首`}`
+      : '还没有添加';
+  }
+  const rows = folders.map((f) => {
+    const name = f.split(/[\\/]/).filter(Boolean).pop() || f;
+    const isSave = f === save;
+    return `<div class="all-entry">
+      <span class="dotmark">${isSave ? '★' : '▸'}</span>
+      <span class="nm">${esc(name)}<small>${esc(f)}</small></span>
+      ${
+        isSave
+          ? '<span class="tag on">默认保存</span>'
+          : `<button class="btn sm ghost" data-act="lyric-dir-default" data-dir="${esc(f)}">设为默认</button>`
+      }
+      <button class="btn sm ghost" data-act="lyric-dir-del" data-dir="${esc(f)}">移除</button>
+    </div>`;
+  });
+  rows.push(`<div class="all-entry">
+    <span class="dotmark">＋</span>
+    <span class="nm">添加歌词目录<small>同目录的子文件夹一起扫；按歌名 / 歌手匹配，命中就用本地 .lrc，没命中再联网</small></span>
+    <button class="btn sm ghost" data-act="lyric-dir-add">选择…</button>
+  </div>`);
+  box.innerHTML = rows.join('');
 }
 
 function renderMusic() {
@@ -685,6 +738,7 @@ function renderMusic() {
   list.innerHTML = rows.join('');
   renderMusicNow();
   renderLyricCandidates();
+  renderLyricDirs();
 }
 
 /** 当前是否走内置播放器。配置缺失（旧版本配置）按系统播放器算。 */
@@ -761,6 +815,7 @@ function renderMusicLocal() {
     const on = !!cur && cur.title === t.title && (cur.artist || '') === (t.artist || '');
     return `<button class="all-entry ${on ? 'on' : ''}" data-act="music-track" data-index="${i}">
       <span class="dotmark">${on ? '●' : '♪'}</span>
+      <span class="idx">${i + 1}</span>
       <span class="nm">${esc(t.title || '未命名')}<small>${esc([t.artist, t.album].filter(Boolean).join(' · ') || '未知歌手')}</small></span>
       <span class="tag">${t.dur > 0 ? fmtMs(t.dur) : '—'}</span>
     </button>`;
@@ -949,6 +1004,44 @@ async function rescanMusic() {
     renderMusic();
   } catch (e) {
     toast(`重新扫描失败：${e?.message || e}`);
+  }
+}
+
+/* ---- 歌词目录 ---- */
+
+/** 三条命令都回同一份状态：目录列表 / 默认保存目录 / 索引数量。 */
+function applyLyricDirs(d) {
+  if (!d || typeof d !== 'object') return;
+  H.lyricDirs = {
+    folders: Array.isArray(d.folders) ? d.folders : H.lyricDirs.folders,
+    save: d.save || '',
+    count: Number(d.count) || 0,
+    scanning: !!d.scanning
+  };
+  renderLyricDirs();
+}
+
+async function addLyricFolder() {
+  try {
+    applyLyricDirs(await invoke('music_add_lyric_folder'));
+  } catch (e) {
+    toast(`添加歌词目录失败：${e?.message || e}`);
+  }
+}
+
+async function removeLyricFolder(folder) {
+  try {
+    applyLyricDirs(await invoke('music_remove_lyric_folder', { folder }));
+  } catch (e) {
+    toast(`移除歌词目录失败：${e?.message || e}`);
+  }
+}
+
+async function setLyricSaveDir(dir) {
+  try {
+    applyLyricDirs(await invoke('music_set_lyric_save_dir', { dir }));
+  } catch (e) {
+    toast(`设置默认目录失败：${e?.message || e}`);
   }
 }
 
@@ -1659,6 +1752,9 @@ function bindEvents() {
     if (act === 'music-folder-del') return removeMusicFolder(actEl.dataset.folder || '');
     if (act === 'music-rescan') return rescanMusic();
     if (act === 'music-track') return playMusicIndex(Number(actEl.dataset.index));
+    if (act === 'lyric-dir-add') return addLyricFolder();
+    if (act === 'lyric-dir-del') return removeLyricFolder(actEl.dataset.dir || '');
+    if (act === 'lyric-dir-default') return setLyricSaveDir(actEl.dataset.dir || '');
     if (act === 'lyric-pick') return pickLyric(actEl.dataset.id || '');
     if (act === 'lyric-candidates-refresh') return loadLyricCandidates(true);
     if (act === 'lyric-color-reset') return setLyricColors('', '');

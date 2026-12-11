@@ -2263,6 +2263,16 @@ body[data-mat="spectrum"] .dlg {
   color: var(--accent);
 }
 
+/* 曲库序号：定宽右对齐，千位数也不会把歌名挤歪；和桌面播放列表的序号同源 */
+.all-entry .idx {
+  width: 26px;
+  flex: 0 0 26px;
+  text-align: right;
+  font-size: 9.5px;
+  color: var(--ink3);
+  font-variant-numeric: tabular-nums;
+}
+
 .all-entry .nm {
   flex: 1;
   min-width: 0;
@@ -2282,6 +2292,11 @@ body[data-mat="spectrum"] .dlg {
   font-size: 9px;
   color: var(--ink3);
   flex: 0 0 auto;
+}
+
+/* 默认保存目录：标签用强调色，和普通的说明文字区分开 */
+.all-entry .tag.on {
+  color: var(--accent);
 }
 
 .all-entry.on .nm {
