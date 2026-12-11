@@ -1244,6 +1244,13 @@ pub fn music_sessions() -> Vec<crate::music::MusicSession> {
     crate::music::sessions()
 }
 
+/// 「重新检测」：叫状态线程丢掉缓存的会话管理器，按现在的会话重来一遍。
+/// 旧管理器上枚举可能一直是空列表，换一个新的才看得到刚打开的播放器（含浏览器）。
+#[tauri::command]
+pub fn music_relist() {
+    crate::music::request(crate::music::Action::Refresh);
+}
+
 #[tauri::command]
 pub fn music_control(
     state: State<'_, AppState>,

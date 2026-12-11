@@ -111,6 +111,9 @@ static LYRIC_CANDIDATES: Mutex<Vec<(String, Vec<LyricCandidate>)>> = Mutex::new(
 static LYRIC_LOCAL: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
 /// 歌词目录变了：下一拍强制重算当前这首歌的歌词
 static LYRIC_RELOAD: AtomicBool = AtomicBool::new(false);
+/// 会话的曲目缓存：AUMID → (歌名, 歌手)。媒体属性是异步取回来的，
+/// 还没完成的那一拍先拿它顶着，卡片不会一换歌就闪成「未在播放」。
+static META: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
 
 /// 歌词缓存上限：一首歌几十行，32 首足够来回切，也不至于常驻太多内存
 const LYRIC_CACHE_MAX: usize = 32;
@@ -324,6 +327,12 @@ fn drain_actions(manager: &mut Option<GlobalSystemMediaTransportControlsSessionM
         Ok(mut q) if !q.is_empty() => std::mem::take(&mut *q),
         _ => return,
     };
+    // 「重新检测」：把缓存的会话管理器丢掉，下面重新申请一个。
+    // 管理器是长寿命对象，播放器起落多了会变旧，旧对象上枚举可能一直是空列表——
+    // 表现就是「列表里一个播放器都没有」，换一个新的立刻能看到现在的会话。
+    if acts.iter().any(|a| matches!(a, Action::Refresh)) {
+        *manager = None;
+    }
     if manager.is_none() {
         *manager = request_manager();
     }
@@ -390,13 +399,7 @@ fn read_snapshot(
     for s in &list {
         let id = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
         let playing = status_of(s) == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-        let (title, artist) = match s.TryGetMediaPropertiesAsync().and_then(|o| o.join()) {
-            Ok(p) => (
-                p.Title().map(|h| h.to_string()).unwrap_or_default(),
-                p.Artist().map(|h| h.to_string()).unwrap_or_default(),
-            ),
-            Err(_) => (String::new(), String::new()),
-        };
+        let (title, artist) = media_props(s, &id);
         rows.push(MusicSession {
             app: app_name(&id),
             id,
@@ -417,17 +420,20 @@ fn read_snapshot(
     let s = &list[idx];
     let row = &rows[idx];
 
-    let playback = s.GetPlaybackInfo().map_err(|e| e.to_string())?;
+    // 播放信息读不出来不算这一拍失败：浏览器偶尔会短暂拒绝，拿列表里那一轮
+    // 已经读到的状态顶上，至少歌名、按钮和下一首还在，别整块变回「未在播放」。
+    let playback = s.GetPlaybackInfo().ok();
     let playing = playback
-        .PlaybackStatus()
+        .as_ref()
+        .and_then(|p| p.PlaybackStatus().ok())
         .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
-        .unwrap_or(false);
-    let (prev, next) = match playback.Controls() {
-        Ok(c) => (
+        .unwrap_or(row.playing);
+    let (prev, next) = match playback.as_ref().and_then(|p| p.Controls().ok()) {
+        Some(c) => (
             c.IsPreviousEnabled().unwrap_or(false),
             c.IsNextEnabled().unwrap_or(false),
         ),
-        Err(_) => (false, false),
+        None => (false, false),
     };
 
     let (mut pos, mut dur) = (0i64, 0i64);
@@ -453,6 +459,43 @@ fn read_snapshot(
         lyric_id: lyric_key(&row.title, &row.artist),
         lyric: Vec::new(),
     })
+}
+
+/// 读一个会话的歌名 / 歌手，**绝不等异步结果**。
+///
+/// 以前这里用 `join()`，也就是无限等一个事件。只要某个会话的媒体属性回调不返回——
+/// 浏览器和 UWP 播放器最容易出现——整条音乐线程就永远卡在这里：卡片停在
+/// 「未在播放」，控制中心的播放器列表也不再刷新，看起来就像「浏览器不再被检测到」。
+/// 现在只取已经完成的结果（没完成时 `GetResults` 直接报错，不会阻塞），
+/// 没取到就先用这个会话上一次的歌名顶着，下一拍再取。
+fn media_props(s: &GlobalSystemMediaTransportControlsSession, id: &str) -> (String, String) {
+    let fallback = || -> (String, String) {
+        META.lock()
+            .ok()
+            .and_then(|g| {
+                g.iter()
+                    .find(|(k, _, _)| k == id)
+                    .map(|(_, t, a)| (t.clone(), a.clone()))
+            })
+            .unwrap_or_default()
+    };
+    let Ok(op) = s.TryGetMediaPropertiesAsync() else {
+        return fallback();
+    };
+    let Ok(p) = op.GetResults() else {
+        return fallback();
+    };
+    let title = p.Title().map(|h| h.to_string()).unwrap_or_default();
+    let artist = p.Artist().map(|h| h.to_string()).unwrap_or_default();
+    if title.is_empty() && artist.is_empty() {
+        return fallback();
+    }
+    if let Ok(mut g) = META.lock() {
+        g.retain(|(k, _, _)| k != id);
+        g.insert(0, (id.to_string(), title.clone(), artist.clone()));
+        g.truncate(16);
+    }
+    (title, artist)
 }
 
 /// 只按「谁在放、是不是音乐播放器」挑一个会话，供播放控制用。

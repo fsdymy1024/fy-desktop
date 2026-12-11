@@ -589,6 +589,18 @@ async function loadMusicPage() {
   renderMusic();
 }
 
+/** 重新检测：让后端换一个新的会话管理器，等它读完一拍再拉列表。 */
+async function refreshMusic() {
+  try {
+    await invoke('music_relist');
+  } catch (e) {
+    toast(`重新检测失败：${e?.message || e}`);
+    return;
+  }
+  await new Promise((r) => setTimeout(r, 400));
+  await loadMusicPage();
+}
+
 /** 拉一次本地曲库。扫描在后台跑，未扫完时先显示上一轮的结果。 */
 async function loadMusicLibrary() {
   try {
@@ -721,7 +733,7 @@ function renderMusic() {
 
   if (!sessions.length) {
     rows.push(
-      `<div class="fav-empty">还没检测到播放器。打开 QQ音乐 / 网易云音乐 放一首歌，再点右上角「重新检测」。</div>`
+      `<div class="fav-empty">还没检测到播放器。打开 QQ音乐 / 网易云音乐 放一首歌，或让 Edge / Chrome 在网页里放音频，再点右上角「重新检测」。</div>`
     );
   }
 
@@ -969,6 +981,12 @@ async function setMusicMode(mode) {
       if (!H.musicLibrary.tracks.length) await loadMusicLibrary();
     } else {
       toast('已切回系统播放器');
+      // 刚切回来时手里的会话列表还是内置模式下的（空），等后端读完一拍再拉一次；
+      // 顺手让状态线程丢掉旧的管理器，浏览器这类后起的会话才不会被漏掉
+      invoke('music_relist').catch(() => {});
+      setTimeout(() => {
+        if (H.view === 'music') loadMusicPage();
+      }, 700);
     }
   } catch (e) {
     toast(`切换失败：${e?.message || e}`);
@@ -1745,7 +1763,7 @@ function bindEvents() {
     const id = actEl.dataset.id;
 
     if (act === 'add') return setView('gallery');
-    if (act === 'music-refresh') return loadMusicPage();
+    if (act === 'music-refresh') return refreshMusic();
     if (act === 'music-bind') return bindMusicSource(actEl.dataset.src || '');
     if (act === 'music-mode') return setMusicMode(actEl.dataset.mode || 'smtc');
     if (act === 'music-folder-add') return addMusicFolder();

@@ -167,6 +167,7 @@ pub fn run() {
             commands::sys_info,
             commands::music_snapshot,
             commands::music_sessions,
+            commands::music_relist,
             commands::music_control,
             commands::set_music_source,
             commands::set_lyric_colors,
