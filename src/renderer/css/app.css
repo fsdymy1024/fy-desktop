@@ -4072,6 +4072,31 @@ body[data-material="spectrum"] .panel::after {
   background: var(--line);
 }
 
+/* 来源键：文字比图标更快看懂「现在用的是哪一路」，所以这里破例用文字胶囊。
+   内置模式下换成强调色，和另外几颗「只在本地模式出现」的键同一套语言。 */
+.mc-src {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--line);
+  color: var(--ink2);
+  font-size: 10px;
+  letter-spacing: 0.3px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.mc-src:hover {
+  color: var(--ink);
+  filter: brightness(1.25);
+}
+
+.mc-src[data-local="1"] {
+  color: var(--mc-accent);
+}
+
 /* 曲库浮层：和系统入口浮层同一套位置 / 材质体系，尺寸按曲目行调宽一点 */
 #music-pop {
   position: absolute;

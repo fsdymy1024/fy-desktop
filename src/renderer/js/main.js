@@ -377,6 +377,11 @@ function buildCard(w) {
         return openMusicPop(cw || w);
       },
       musicSaveDir: () => !!(S.cfg.lyric_save_dir || '').trim(),
+      // 卡片上的「系统 / 内置」键：和设置页那个分段按钮走同一条命令
+      setMusicMode: (mode) =>
+        invoke('set_music_mode', { mode }).catch((err) =>
+          toast(`切换播放来源失败：${err?.message || err}`)
+        ),
       musicSaveLyric: () =>
         invoke('music_save_lyric')
           .then((r) => {

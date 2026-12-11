@@ -876,6 +876,7 @@ export const REGISTRY = {
               <button class="mc-btn save-lyric" data-act="save-lyric" title="保存歌词" aria-label="保存歌词">
                 <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.save}</svg>
               </button>
+              <button class="mc-src" data-act="source" title="切到内置播放器" aria-label="切换播放来源">系统</button>
               <span class="mc-time num">0:00 / 0:00</span>
             </div>
             <div class="mc-prog" title="点一下跳转"><i></i></div>
@@ -905,6 +906,7 @@ export const REGISTRY = {
       const btnOrder = body.querySelector('[data-act="order"]');
       const btnList = body.querySelector('[data-act="playlist"]');
       const btnSave = body.querySelector('[data-act="save-lyric"]');
+      const btnSrc = body.querySelector('[data-act="source"]');
       const prog = body.querySelector('.mc-prog');
       const progFill = prog.querySelector('i');
       const time = body.querySelector('.mc-time');
@@ -1088,6 +1090,15 @@ export const REGISTRY = {
         }
         orderMode = ctx?.musicOrder?.() === 'shuffle' ? 'shuffle' : 'order';
         paintOrder();
+        // 来源键：写着当前用的是哪一路，点一下切到另一边。两种模式都留着，
+        // 不然切到内置播放器后只能钻进控制中心才能改回系统播放器。
+        btnSrc.textContent = local ? '内置' : '系统';
+        btnSrc.dataset.local = local ? '1' : '0';
+        const srcTip = local
+          ? '当前用内置播放器，点一下切回系统播放器'
+          : '当前接管系统播放器，点一下切到内置播放器';
+        btnSrc.title = srcTip;
+        btnSrc.setAttribute('aria-label', srcTip);
         const saveDir = !!ctx?.musicSaveDir?.();
         btnSave.disabled = !saveDir;
         btnSave.title = saveDir ? '保存歌词到默认目录' : '保存歌词（先在控制中心加一个歌词目录）';
@@ -1170,6 +1181,11 @@ export const REGISTRY = {
         }
         if (act === 'save-lyric') {
           ctx?.musicSaveLyric?.();
+          return;
+        }
+        if (act === 'source') {
+          // 直接切到另一边：具体落盘、重扫曲库、停掉另一路声音都由后端命令处理
+          ctx?.setMusicMode?.(ctx?.musicLocal?.() ? 'smtc' : 'local');
           return;
         }
         ctx?.musicControl?.(act);
