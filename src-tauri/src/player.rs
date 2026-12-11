@@ -13,6 +13,7 @@ use serde::Serialize;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -70,6 +71,8 @@ enum Cmd {
     Library(Vec<Track>),
     /// 停掉并清空当前曲目（切回系统播放器时用，别让两路声音叠在一起）
     Stop,
+    /// 播放顺序：`order`（顺序）/ `shuffle`（随机）
+    Order(String),
 }
 
 /* ------------------------------ 对外接口 ------------------------------ */
@@ -204,6 +207,12 @@ pub fn stop() {
     }
 }
 
+/// 切换播放顺序（顺序 / 随机）。调用方负责落盘到配置。
+pub fn set_order(order: String) -> Result<(), String> {
+    let tx = CMD.get().ok_or_else(|| "本地播放器未启动".to_string())?;
+    tx.send(Cmd::Order(order)).map_err(|e| e.to_string())
+}
+
 /* ------------------------------ 播放线程 ------------------------------ */
 
 /// 音频输出。**只在真的要播时才打开**：默认走 SMTC 的用户不该被一个闲置的
@@ -265,6 +274,12 @@ fn engine_loop(rx: Receiver<Cmd>) {
                 .unwrap_or(0.8)
         })
         .unwrap_or(0.8);
+    let mut order = APP
+        .get()
+        .and_then(|a| a.try_state::<crate::state::AppState>().map(|s| s.config().music_order))
+        .unwrap_or_else(|| "order".into());
+    // 随机模式下「上一首」要回到真正放过的那首，所以记一条历史栈
+    let mut history: Vec<usize> = Vec::new();
 
     // 曲末判定：刚 append 后队列还没被消费，`empty()` 可能短暂为真，
     // 用一个宽限期避开这段，防止刚点播放就连跳好几首。
@@ -296,12 +311,37 @@ fn engine_loop(rx: Receiver<Cmd>) {
             }
             Ok(Cmd::Next) => {
                 with_engine(&mut engine, volume, |p| {
-                    step(p, &tracks, &mut current, 1, volume, &mut playing, &mut started_at)
+                    if tracks.is_empty() {
+                        return;
+                    }
+                    let len = tracks.len();
+                    let from = current;
+                    let target = if order == "shuffle" {
+                        shuffle_pick(len, from)
+                    } else {
+                        (from.unwrap_or(0) + 1) % len
+                    };
+                    if let Some(i) = from {
+                        history.push(i);
+                    }
+                    play(p, &tracks, target, volume, &mut current, &mut playing, &mut started_at);
                 });
             }
             Ok(Cmd::Prev) => {
                 with_engine(&mut engine, volume, |p| {
-                    step(p, &tracks, &mut current, -1, volume, &mut playing, &mut started_at)
+                    if tracks.is_empty() {
+                        return;
+                    }
+                    let len = tracks.len();
+                    let target = if order == "shuffle" {
+                        match history.pop() {
+                            Some(i) if i < len => i,
+                            _ => shuffle_pick(len, current),
+                        }
+                    } else {
+                        (current.unwrap_or(0) + len - 1) % len
+                    };
+                    play(p, &tracks, target, volume, &mut current, &mut playing, &mut started_at);
                 });
             }
             Ok(Cmd::Seek(ms)) => {
@@ -342,26 +382,44 @@ fn engine_loop(rx: Receiver<Cmd>) {
                 current = None;
                 playing = false;
             }
+            Ok(Cmd::Order(next)) => {
+                order = if next.trim().eq_ignore_ascii_case("shuffle") {
+                    "shuffle".into()
+                } else {
+                    "order".into()
+                };
+                history.clear();
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        // 播完一首自动下一首；到末尾就停在最后一首，不循环整张表
+        // 播完一首自动下一首。顺序模式到末尾就停下；随机模式一直随机往下走
         if playing && current.is_some() {
             if let Some(e) = &engine {
                 if e.player.empty() && started_at.elapsed() > Duration::from_millis(400) {
-                    let last = tracks.len().saturating_sub(1);
-                    match current {
-                        Some(i) if i < last => play(
-                            &e.player,
-                            &tracks,
-                            i + 1,
-                            volume,
-                            &mut current,
-                            &mut playing,
-                            &mut started_at,
-                        ),
-                        _ => {
+                    let len = tracks.len();
+                    let next = match current {
+                        Some(i) if order == "shuffle" && len > 1 => Some(shuffle_pick(len, Some(i))),
+                        Some(i) if i + 1 < len => Some(i + 1),
+                        _ => None,
+                    };
+                    match next {
+                        Some(n) => {
+                            if let Some(i) = current {
+                                history.push(i);
+                            }
+                            play(
+                                &e.player,
+                                &tracks,
+                                n,
+                                volume,
+                                &mut current,
+                                &mut playing,
+                                &mut started_at,
+                            );
+                        }
+                        None => {
                             playing = false;
                             e.player.pause();
                         }
@@ -420,22 +478,37 @@ fn play(
     }
 }
 
-fn step(
-    player: &Player,
-    tracks: &[Track],
-    current: &mut Option<usize>,
-    delta: i32,
-    volume: f64,
-    playing: &mut bool,
-    started_at: &mut Instant,
-) {
-    if tracks.is_empty() {
-        return;
+/// 随机挑一首，尽量避开当前这首。没有 `rand` 依赖，用一个自播种的 xorshift。
+fn shuffle_pick(len: usize, avoid: Option<usize>) -> usize {
+    if len <= 1 {
+        return 0;
     }
-    let len = tracks.len() as i32;
-    let base = current.unwrap_or(0) as i32;
-    let next = ((base + delta) % len + len) % len; // 上下首绕回，符合音乐播放器习惯
-    play(player, tracks, next as usize, volume, current, playing, started_at);
+    let mut pick = rand_below(len);
+    if Some(pick) == avoid {
+        pick = (pick + 1) % len;
+    }
+    pick
+}
+
+static RNG: AtomicU64 = AtomicU64::new(0);
+
+fn rand_below(n: usize) -> usize {
+    if n <= 1 {
+        return 0;
+    }
+    let mut x = RNG.load(Ordering::Relaxed);
+    if x == 0 {
+        x = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15)
+            | 1;
+    }
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    RNG.store(x, Ordering::Relaxed);
+    (x % n as u64) as usize
 }
 
 fn open_decoder(path: &str) -> Result<Decoder<BufReader<File>>, String> {
@@ -530,65 +603,4 @@ fn read_track(path: &Path) -> Track {
         album: album.trim().to_string(),
         dur,
     }
-}
-
-/* ------------------------------ 选文件夹 ------------------------------ */
-
-/// 弹系统原生文件夹选择框，返回绝对路径；用户取消返回空串。
-/// 用独立 STA 线程跑：命令线程的 COM 套间不确定，Shell 对话框要 STA。
-pub fn pick_folder() -> Result<String, String> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
-        .name("fy-player-pick".into())
-        .spawn(move || {
-            let _ = tx.send(pick_folder_blocking());
-        })
-        .map_err(|e| e.to_string())?;
-    rx.recv().map_err(|e| e.to_string())?
-}
-
-#[cfg(windows)]
-fn pick_folder_blocking() -> Result<String, String> {
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
-        COINIT_APARTMENTTHREADED,
-    };
-    use windows::Win32::UI::Shell::{
-        FileOpenDialog, IFileOpenDialog, FILEOPENDIALOGOPTIONS, FOS_FORCEFILESYSTEM,
-        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
-    };
-
-    unsafe {
-        // Shell 对话框建议 STA；若本线程已被初始化成别的套间，沿用即可
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-                .map_err(|e| e.to_string())?;
-        let opts = dialog.GetOptions().map_err(|e| e.to_string())?;
-        let flags = opts.0 | FOS_PICKFOLDERS.0 | FOS_FORCEFILESYSTEM.0;
-        dialog
-            .SetOptions(FILEOPENDIALOGOPTIONS(flags))
-            .map_err(|e| e.to_string())?;
-
-        if let Err(e) = dialog.Show(None) {
-            // 0x800704C7 = 用户取消，不当错误
-            if e.code().0 as u32 == 0x8007_04C7 {
-                return Ok(String::new());
-            }
-            return Err(e.to_string());
-        }
-
-        let item = dialog.GetResult().map_err(|e| e.to_string())?;
-        let pw = item
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .map_err(|e| e.to_string())?;
-        let out = pw.to_string().map_err(|e| e.to_string())?;
-        CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
-        Ok(out)
-    }
-}
-
-#[cfg(not(windows))]
-fn pick_folder_blocking() -> Result<String, String> {
-    Err("当前平台不支持文件夹选择".into())
 }

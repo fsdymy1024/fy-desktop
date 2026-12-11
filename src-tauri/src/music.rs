@@ -18,6 +18,8 @@
 //! 桌面上没有音乐卡时状态线程降频、电平线程直接停掉——不抓音频、不占设备。
 
 use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -105,6 +107,10 @@ static LYRIC_CACHE: Mutex<Vec<(String, Vec<LyricLine>)>> = Mutex::new(Vec::new()
 static LYRIC_BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// 一首歌最多三条候选，和用户选中的 id 一起缓存；选错时切换不用重新联网
 static LYRIC_CANDIDATES: Mutex<Vec<(String, Vec<LyricCandidate>)>> = Mutex::new(Vec::new());
+/// 这句话的歌词来自本地哪个 .lrc（在线匹配来的没有这条记录），保存时用来判断重复
+static LYRIC_LOCAL: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+/// 歌词目录变了：下一拍强制重算当前这首歌的歌词
+static LYRIC_RELOAD: AtomicBool = AtomicBool::new(false);
 
 /// 歌词缓存上限：一首歌几十行，32 首足够来回切，也不至于常驻太多内存
 const LYRIC_CACHE_MAX: usize = 32;
@@ -180,6 +186,10 @@ pub fn request(action: Action) {
 }
 
 pub fn spawn(app: AppHandle) {
+    // 本地歌词目录的索引：启动就扫一遍，换歌时才不用等磁盘
+    if let Some(st) = app.try_state::<crate::state::AppState>() {
+        crate::lrc_dir::rebuild(st.config().lyric_folders);
+    }
     let a = app.clone();
     std::thread::Builder::new()
         .name("music-status".into())
@@ -240,12 +250,29 @@ fn status_loop(app: AppHandle) {
         // 之后每拍的 `music` 事件里正文是空的，别让几十行歌词跟着 600ms 心跳反复搬。
         let lyric_id = snap.lyric_id.clone();
         let mut with_lyric = false;
+        // 歌词目录改过：强制把当前这首歌当成「换歌」重新解析一遍
+        if LYRIC_RELOAD.swap(false, Ordering::SeqCst) {
+            last_lyric_id.clear();
+        }
         if lyric_id != last_lyric_id {
             last_lyric_id = lyric_id.clone();
             with_lyric = true;
             snap.lyric = lyric_cached(&lyric_id).unwrap_or_default();
             if snap.lyric.is_empty() && !lyric_id.is_empty() {
-                fetch_lyric(app.clone(), lyric_id.clone(), snap.title.clone(), snap.artist.clone());
+                // 先看本地歌词目录，命中就不联网；没命中再走在线匹配
+                match crate::lrc_dir::find(&snap.title, &snap.artist) {
+                    Some((path, lines)) => {
+                        lyric_store(&lyric_id, lines.clone());
+                        local_mark(&lyric_id, path);
+                        snap.lyric = lines;
+                    }
+                    None => fetch_lyric(
+                        app.clone(),
+                        lyric_id.clone(),
+                        snap.title.clone(),
+                        snap.artist.clone(),
+                    ),
+                }
             }
         }
 
@@ -593,6 +620,54 @@ fn lyric_store(id: &str, lines: Vec<LyricLine>) {
         g.insert(0, (id.to_string(), lines));
         g.truncate(LYRIC_CACHE_MAX);
     }
+}
+
+/// 记下这首歌的歌词来自哪个本地 .lrc（在线匹配来的没有记录）。
+fn local_mark(id: &str, path: PathBuf) {
+    if let Ok(mut g) = LYRIC_LOCAL.lock() {
+        g.retain(|(k, _)| k != id);
+        g.insert(0, (id.to_string(), path));
+        g.truncate(LYRIC_CACHE_MAX);
+    }
+}
+
+/// 当前歌词在本地的来源文件（保存歌词时判断是不是已经有了）。
+pub fn lyric_origin(id: &str) -> Option<PathBuf> {
+    let g = LYRIC_LOCAL.lock().ok()?;
+    g.iter().find(|(k, _)| k == id).map(|(_, p)| p.clone())
+}
+
+/// 刚保存到本地的歌词，立刻记成「来自本地」，同一首歌不会重复写盘。
+pub fn remember_local(id: &str, path: PathBuf) {
+    local_mark(id, path);
+}
+
+/// 缓存里的歌词正文。
+pub fn lyric_lines(id: &str) -> Option<Vec<LyricLine>> {
+    lyric_cached(id)
+}
+
+/// 最近一份完整快照（含歌词），给命令用。
+pub fn current_snapshot() -> Option<MusicSnapshot> {
+    LAST.lock().ok().and_then(|g| g.clone())
+}
+
+/// 歌词目录变了：清掉当前这首歌的缓存，下一拍重新走「本地 → 在线」。
+pub fn invalidate_lyric() {
+    if let Ok(mut g) = LAST.lock() {
+        if let Some(s) = g.as_mut() {
+            let id = s.lyric_id.clone();
+            s.lyric.clear();
+            if let Ok(mut c) = LYRIC_CACHE.lock() {
+                c.retain(|(k, _)| k != &id);
+            }
+            if let Ok(mut l) = LYRIC_LOCAL.lock() {
+                l.retain(|(k, _)| k != &id);
+            }
+        }
+    }
+    LYRIC_RELOAD.store(true, Ordering::SeqCst);
+    request(Action::Refresh);
 }
 
 fn candidates_cached(id: &str) -> Option<Vec<LyricCandidate>> {

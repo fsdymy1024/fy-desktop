@@ -1078,6 +1078,7 @@ version = "2.0.0"
 dependencies = [
  "auto-launch",
  "base64 0.22.1",
+ "encoding_rs",
  "image",
  "lofty",
  "reqwest 0.12.28",

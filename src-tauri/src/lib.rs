@@ -9,10 +9,12 @@ pub mod commands;
 pub mod config;
 pub mod consts;
 pub mod desktop;
+pub mod folders;
 pub mod fps;
 pub mod geo;
 pub mod http;
 pub mod launcher;
+pub mod lrc_dir;
 pub mod monitor;
 pub mod music;
 #[cfg(feature = "local-player")]
@@ -177,6 +179,12 @@ pub fn run() {
             commands::music_rescan,
             commands::music_play_index,
             commands::music_set_volume,
+            commands::music_set_order,
+            commands::music_lyric_dirs,
+            commands::music_add_lyric_folder,
+            commands::music_remove_lyric_folder,
+            commands::music_set_lyric_save_dir,
+            commands::music_save_lyric,
         ])
         .setup(|app| {
             // 授权只活到进程退出：上次留下的 perf_admin=true 不能让这次界面

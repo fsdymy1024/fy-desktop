@@ -1407,7 +1407,7 @@ pub fn music_add_folder(
 ) -> Result<Vec<String>, String> {
     #[cfg(feature = "local-player")]
     {
-        let picked = crate::player::pick_folder()?;
+        let picked = crate::folders::pick_folder()?;
         if picked.trim().is_empty() {
             return Ok(state.config().music_folders);
         }
@@ -1483,6 +1483,128 @@ pub fn music_set_volume(
     crate::player::set_volume(state.config().music_volume)?;
     broadcast_config(&app);
     Ok(())
+}
+
+/// 切换播放顺序（顺序 / 随机）并持久化。
+#[tauri::command]
+pub fn music_set_order(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    order: String,
+) -> Result<(), String> {
+    let design = *crate::state::lock(&state.design);
+    state.with_config(|c| {
+        c.music_order = order;
+        crate::config::normalize(c, design.0, design.1);
+    });
+    #[cfg(feature = "local-player")]
+    crate::player::set_order(state.config().music_order)?;
+    broadcast_config(&app);
+    Ok(())
+}
+
+/* ------------------------- 歌词目录（本地 .lrc） ------------------------- */
+
+/// 控制中心「歌词目录」区要的全部状态：目录列表、默认保存目录、索引数量。
+fn lyric_dirs_payload(state: &AppState) -> serde_json::Value {
+    let cfg = state.config();
+    serde_json::json!({
+        "folders": cfg.lyric_folders,
+        "save": cfg.lyric_save_dir,
+        "count": crate::lrc_dir::count(),
+        "scanning": crate::lrc_dir::scanning(),
+    })
+}
+
+#[tauri::command]
+pub fn music_lyric_dirs(state: State<'_, AppState>) -> serde_json::Value {
+    lyric_dirs_payload(&state)
+}
+
+/// 添加一个歌词目录并重建索引。取消选择时原样返回现有状态。
+#[tauri::command]
+pub fn music_add_lyric_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let picked = crate::folders::pick_folder()?;
+    if !picked.trim().is_empty() {
+        let design = *crate::state::lock(&state.design);
+        state.with_config(|c| {
+            c.lyric_folders.push(picked.clone());
+            crate::config::normalize(c, design.0, design.1);
+        });
+        crate::lrc_dir::rebuild(state.config().lyric_folders);
+        crate::music::invalidate_lyric();
+        broadcast_config(&app);
+    }
+    Ok(lyric_dirs_payload(&state))
+}
+
+/// 移除一个歌词目录。
+#[tauri::command]
+pub fn music_remove_lyric_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder: String,
+) -> Result<serde_json::Value, String> {
+    let design = *crate::state::lock(&state.design);
+    state.with_config(|c| {
+        c.lyric_folders.retain(|f| f != &folder);
+        crate::config::normalize(c, design.0, design.1);
+    });
+    crate::lrc_dir::rebuild(state.config().lyric_folders);
+    crate::music::invalidate_lyric();
+    broadcast_config(&app);
+    Ok(lyric_dirs_payload(&state))
+}
+
+/// 指定默认保存目录（必须是已添加的歌词目录之一）。
+#[tauri::command]
+pub fn music_set_lyric_save_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dir: String,
+) -> Result<serde_json::Value, String> {
+    if !state.config().lyric_folders.iter().any(|f| f == &dir) {
+        return Err("这个目录还没加到歌词目录里".into());
+    }
+    let design = *crate::state::lock(&state.design);
+    state.with_config(|c| {
+        c.lyric_save_dir = dir.clone();
+        crate::config::normalize(c, design.0, design.1);
+    });
+    broadcast_config(&app);
+    Ok(lyric_dirs_payload(&state))
+}
+
+/// 把当前这首歌的歌词存到默认目录，返回落盘路径。
+#[tauri::command]
+pub fn music_save_lyric(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let snap = crate::music::current_snapshot()
+        .filter(|s| !s.lyric_id.is_empty())
+        .ok_or_else(|| "还没有正在播放的歌曲".to_string())?;
+    let cfg = state.config();
+    let dir = cfg.lyric_save_dir.trim().to_string();
+    if dir.is_empty() {
+        return Err("先在控制中心的「歌词目录」里加一个目录".into());
+    }
+    // 已经在这个目录里（或别的歌词目录里）就不重复写盘
+    if let Some(path) = crate::music::lyric_origin(&snap.lyric_id) {
+        if path.starts_with(std::path::Path::new(&dir)) {
+            return Ok(serde_json::json!({
+                "path": path.to_string_lossy(),
+                "created": false,
+            }));
+        }
+    }
+    let lines = crate::music::lyric_lines(&snap.lyric_id).unwrap_or_default();
+    let path = crate::lrc_dir::save(&dir, &snap.title, &snap.artist, &lines)?;
+    crate::music::remember_local(&snap.lyric_id, path.clone());
+    Ok(serde_json::json!({
+        "path": path.to_string_lossy(),
+        "created": true,
+    }))
 }
 
 fn now_ms() -> u128 {
