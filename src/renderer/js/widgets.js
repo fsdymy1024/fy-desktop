@@ -879,7 +879,7 @@ export const REGISTRY = {
               <button class="mc-src" data-act="source" title="切到内置播放器" aria-label="切换播放来源">系统</button>
               <span class="mc-time num">0:00 / 0:00</span>
             </div>
-            <div class="mc-prog" title="点一下跳转"><i></i></div>
+            <div class="mc-prog" data-nodrag title="点一下跳转"><i></i></div>
           </div>
           <div class="mc-lyric">
             <div class="lyric-track base" aria-hidden="true"><span class="ly"></span><span class="ly"></span><span class="ly"></span></div>

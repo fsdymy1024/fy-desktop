@@ -236,50 +236,9 @@ body[data-glass="1"] .surface::before {
   flex-direction: column;
 }
 
-/* 卡片顶部拖拽条：方案 B 的直接移动入口。
-   右侧空出 30px，避免压住「系统入口」卡片右上角的「›」按钮。 */
-.card-drag {
-  position: absolute;
-  left: 0;
-  top: 0;
-  right: 30px;
-  height: 18px;
-  z-index: 5;
-  border-radius: var(--radius) var(--radius) 0 0;
-  cursor: grab;
-}
-
-.card-drag::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 6px;
-  width: 18px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--ink3);
-  transform: translateX(-50%);
-  opacity: 0;
-  transition: opacity 0.16s;
-}
-
-.card:hover .card-drag::after {
-  opacity: 0.35;
-}
-
-.card-drag:active {
-  cursor: grabbing;
-}
-
-/* perf 卡只有半高，顶边第一行就是指标名：拖拽条压到 8px，
-   那颗悬停才出现的小手柄也收起来——它会正好压在第一列的名字上。 */
-.card[data-kind="perf"] .card-drag {
-  height: 8px;
-}
-
-.card[data-kind="perf"] .card-drag::after {
-  display: none;
-}
+/* 卡片顶部那条 18px 的拖拽条已经拿掉了：整张卡都是拖动面，按在任意空白处就能移动，
+   只有按钮 / 输入框 / 标了 data-nodrag 的区域（音乐卡的进度线）才留给控件自己。
+   光标挂在 .card 上（见下面的通用小件区），perf 卡当年因为半高单独压过的几行不再需要。 */
 
 /* 点一下能打开系统界面的卡片；编辑态的 cursor: grab 特异性更高，会覆盖它 */
 .card[data-opener="1"] {
@@ -308,8 +267,10 @@ body[data-glass="1"] .surface::before {
 /* ==========================================================================
    组件
    ========================================================================== */
+/* 整张卡都能拖，所以光标常驻「可抓」；卡里的按钮 / 输入框自己带 cursor，
+   特异性更高，会盖掉这里。 */
 .card {
-  cursor: default;
+  cursor: grab;
 }
 
 /* --- 天气 --- */
@@ -1162,14 +1123,8 @@ body[data-glass="1"] .surface::before {
   padding: 8px 12px 7px;
 }
 
-/* 顶边第一排就是音符：拖拽条只占内边距里的 6px，手柄收起来 */
-.card[data-kind="music"] .card-drag {
-  height: 6px;
-}
-
-.card[data-kind="music"] .card-drag::after {
-  display: none;
-}
+/* 顶边第一排就是音符，以前这条只留 6px 的拖拽条、还藏掉手柄；现在整张卡都能拖，
+   音符那排本身就是拖动面（按在按钮 / 进度线上才是控件自己的事） */
 
 .mc {
   --mc-accent: #a9c1ff;

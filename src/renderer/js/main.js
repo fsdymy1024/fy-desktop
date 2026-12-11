@@ -320,17 +320,6 @@ function buildCard(w) {
   body.className = 'body';
   el.appendChild(body);
 
-  // 顶部拖拽条：不进编辑态也能直接移动卡片。右侧留 30px 给系统入口的「›」按钮。
-  const drag = document.createElement('div');
-  drag.className = 'card-drag';
-  drag.title = '拖动移动组件';
-  drag.setAttribute('aria-label', '拖动移动组件');
-  el.appendChild(drag);
-  drag.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    startDrag(e, el, w);
-  });
-
   let inst = null;
   try {
     inst = def.mount(body, {
@@ -457,6 +446,14 @@ function syncMusic() {
     .catch(() => {});
 }
 
+/**
+ * 卡片里这些位置按下时要交给控件自己处理，不能变成拖卡片：
+ * 输入框、按钮、链接、可编辑区，以及组件自己标了 `data-nodrag` 的区域
+ * （音乐卡那条点一下就跳转的进度线之类）。
+ */
+const NO_DRAG = 'textarea, input, button, select, a, [contenteditable="true"], [data-nodrag]';
+const isNoDrag = (t) => !!(t?.closest?.(NO_DRAG));
+
 function bindCard(el, w) {  // 键盘可达：Tab 能聚焦卡片，Shift+F10 / 菜单键代替右键唤出设置
   const def = REGISTRY[w.kind] || { name: w.kind };
   el.tabIndex = 0;
@@ -469,10 +466,13 @@ function bindCard(el, w) {  // 键盘可达：Tab 能聚焦卡片，Shift+F10 / 
     openCardMenu(el, w, r.left + 16, r.top + 16);
   });
 
+  // 整张卡都能拖：不再需要顶部那条 18px 的抓手，按在卡片任意空白处就能移动。
+  // 编辑态里本来就是这样；平时也放开，只是不去抢事件——右键菜单的「点外面关闭」
+  // 挂在 document 上，这里 stopPropagation 会让点卡片时菜单关不掉。
   el.addEventListener('pointerdown', (e) => {
-    if (!S.edit) return;
     if (e.button !== 0) return;
-    startDrag(e, el, w);
+    if (isNoDrag(e.target)) return;
+    startDrag(e, el, w, { stop: S.edit, preventDefault: S.edit });
   });
 
   // 右键卡片 = 这张卡的全部设置：尺寸、材质、添加、移除。
@@ -487,7 +487,9 @@ function bindCard(el, w) {  // 键盘可达：Tab 能聚焦卡片，Shift+F10 / 
   // v1.1 起弹层统一由控制中心承载，和「设置 → 天气地区」是同一套 UI 与逻辑。
   if (w.kind === 'weather') {
     el.addEventListener('dblclick', (e) => {
-      if (e.target.closest('.card-drag')) return;
+      // 拖完卡片那一下不算双击：拖动作也会在松手后补一个 click
+      if (suppressClick.el === el && Date.now() < suppressClick.until) return;
+      if (isNoDrag(e.target)) return;
       openHub('weather', { type: 'weatherPick', id: w.id, compact: true });
     });
   }
@@ -505,7 +507,7 @@ function bindCard(el, w) {  // 键盘可达：Tab 能聚焦卡片，Shift+F10 / 
     el.addEventListener('click', (e) => {
       if (S.edit) return;
       if (suppressClick.el === el && Date.now() < suppressClick.until) return;
-      if (e.target.closest('textarea, input, button, select, a, [contenteditable="true"], .card-drag')) return;
+      if (isNoDrag(e.target)) return;
       openSys();
     });
     el.addEventListener('keydown', (e) => {
@@ -685,18 +687,24 @@ function snapStart(pos, size, lines) {
 
 const onGrid = (v) => Math.round(v / GRID) * GRID;
 
-/** 拖动改位置。尺寸不在这里改——只有三档预设，从卡片右键菜单里选 */
-function startDrag(e, el, w) {
-  e.preventDefault();
-  e.stopPropagation();
+/**
+ * 拖动改位置。尺寸不在这里改——只有三档预设，从卡片右键菜单里选。
+ *
+ * `stop` / `preventDefault` 默认都开（顶部抓手、编辑态那两条老入口要的就是这个）；
+ * 「整张卡随便拖」那条入口关掉两者：卡里的指针事件还要继续冒泡给 document
+ * （右键菜单靠它判断「点了外面」），也不能吃掉 click（系统监视卡点一下要开界面）。
+ */
+function startDrag(e, el, w, { stop = true, preventDefault = true } = {}) {
+  if (preventDefault) e.preventDefault();
+  if (stop) e.stopPropagation();
 
   let moved = false;
+  // 「整窗撑开」只在真的开始移动之后做：现在按一下卡片就会走到这里，
+  // 每次都去算热区、每次都落盘配置的话，点一下卡片的开销会明显变大。
+  let engaged = false;
   const sx = e.clientX;
   const sy = e.clientY;
   const origin = { x: w.x, y: w.y };
-
-  S.force = true;
-  updateHit();
 
   // 拖到窗口外（副屏、任务栏）松手时 pointerup 可能收不到。只靠它复位的话，
   // S.force 会永远停在 true——窗口保持整屏，桌面点击全被这块透明窗口吃掉，
@@ -713,7 +721,12 @@ function startDrag(e, el, w) {
     }
     const dx = (ev.clientX - sx) / S.scale;
     const dy = (ev.clientY - sy) / S.scale;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+    if (!moved && (Math.abs(dx) > 3 || Math.abs(dy) > 3)) {
+      moved = true;
+      engaged = true;
+      S.force = true;
+      updateHit();
+    }
     const { xs, ys } = refLines(w.id);
 
     const nx = clamp(origin.x + dx, 0, S.design.w - w.w);
@@ -741,10 +754,13 @@ function startDrag(e, el, w) {
     } catch {
       /* 指针早没了也无所谓 */
     }
-    if (moved) suppressClick = { el, until: Date.now() + 250 };
-    S.force = false;
     hideGuides();
-    save();
+    if (!engaged) return; // 只是点了一下：不动位置、不落盘、不算热区
+    S.force = false;
+    if (moved) {
+      suppressClick = { el, until: Date.now() + 250 };
+      save();
+    }
     updateHit();
   };
 
