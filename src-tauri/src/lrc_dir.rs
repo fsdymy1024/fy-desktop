@@ -135,7 +135,7 @@ pub fn save(
     Ok(path)
 }
 
-/// 保存用的文件名：`歌手 - 歌名.lrc`，去掉 Windows 不认的字符。
+/// 保存用的文件名：`歌名 - 歌手.lrc`，歌名在前，一眼就能认出是哪一首。
 fn file_name(title: &str, artist: &str) -> String {
     let clean = |s: &str| {
         s.chars()
@@ -155,7 +155,7 @@ fn file_name(title: &str, artist: &str) -> String {
     if a.is_empty() {
         format!("{t}.lrc")
     } else {
-        format!("{a} - {t}.lrc")
+        format!("{t} - {a}.lrc")
     }
 }
 
@@ -263,7 +263,7 @@ mod tests {
 
     #[test]
     fn file_name_removes_illegal_chars() {
-        assert_eq!(file_name("晴天/前奏", "周杰伦"), "周杰伦 - 晴天_前奏.lrc");
+        assert_eq!(file_name("晴天/前奏", "周杰伦"), "晴天_前奏 - 周杰伦.lrc");
         assert_eq!(file_name("晴天", ""), "晴天.lrc");
     }
 }
