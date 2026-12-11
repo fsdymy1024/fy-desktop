@@ -281,9 +281,18 @@ pub struct Config {
     /// 本地播放器的音乐文件夹（绝对路径）。`local` 模式下递归扫描其中的音频文件。
     #[serde(default)]
     pub music_folders: Vec<String>,
-    /// 本地播放器音量 0..1。不影响系统音量，只乘在解码输出上。
+    /// 本地播放器的音量 0..1。不影响系统音量，只乘在解码输出上。
     #[serde(default = "d_music_volume")]
     pub music_volume: f64,
+    /// 本地播放顺序：`order`（顺序，默认）或 `shuffle`（随机）。
+    #[serde(default = "d_music_order")]
+    pub music_order: String,
+    /// 本地歌词目录（绝对路径）。换歌时先在这些目录里找同名 .lrc，找不到才走在线匹配。
+    #[serde(default)]
+    pub lyric_folders: Vec<String>,
+    /// 保存歌词的默认目录，必须是 `lyric_folders` 里的一项；空 = 用第一个目录。
+    #[serde(default)]
+    pub lyric_save_dir: String,
 }
 
 fn d_material() -> String {
@@ -312,6 +321,9 @@ fn d_music_mode() -> String {
 }
 fn d_music_volume() -> f64 {
     0.8
+}
+fn d_music_order() -> String {
+    "order".into()
 }
 
 /// 收纳面板的宽度（设计像素）：两张中号组件并排 + 一条最小缝隙。
@@ -380,6 +392,9 @@ impl Config {
             music_mode: d_music_mode(),
             music_folders: Vec::new(),
             music_volume: d_music_volume(),
+            music_order: d_music_order(),
+            lyric_folders: Vec::new(),
+            lyric_save_dir: String::new(),
         }
     }
 }
@@ -745,21 +760,21 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
 
     // 音乐文件夹：去空白、去重、只留绝对存在的目录——曲库扫描每次启动都跑，
     // 留着已删除的路径只会白扫一遍。上限 32 个，防止脏配置把曲库撑爆。
-    let folders = std::mem::take(&mut cfg.music_folders);
-    let mut seen = std::collections::BTreeSet::new();
-    for raw in folders {
-        let p = raw.trim().chars().take(512).collect::<String>();
-        if p.is_empty() {
-            continue;
-        }
-        let path = std::path::Path::new(&p);
-        if !path.is_dir() || !seen.insert(p.clone()) {
-            continue;
-        }
-        cfg.music_folders.push(p);
-        if cfg.music_folders.len() >= 32 {
-            break;
-        }
+    prune_dirs(&mut cfg.music_folders, 32);
+
+    // 播放顺序：只认顺序 / 随机，其余落回顺序
+    cfg.music_order = match cfg.music_order.trim().to_ascii_lowercase().as_str() {
+        "shuffle" => "shuffle".into(),
+        _ => d_music_order(),
+    };
+
+    // 歌词目录：同上，上限 16 个（歌词查找是每次换歌的线性匹配，不宜太多）
+    prune_dirs(&mut cfg.lyric_folders, 16);
+    // 默认保存目录必须是上面列表里的一个；列表空了就一并清空。
+    // 用户只是把它从列表里移掉时，退到第一个目录，别让「保存」按钮直接失效。
+    cfg.lyric_save_dir = cfg.lyric_save_dir.trim().chars().take(512).collect();
+    if !cfg.lyric_folders.iter().any(|f| f == &cfg.lyric_save_dir) {
+        cfg.lyric_save_dir = cfg.lyric_folders.first().cloned().unwrap_or_default();
     }
 
     // 音量是非负数，越界钳到 0..1。
@@ -767,6 +782,25 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
         cfg.music_volume = d_music_volume();
     }
     cfg.music_volume = cfg.music_volume.clamp(0.0, 1.0);
+}
+
+/// 目录列表归一化：去空白、去重、只留当前仍存在的目录，并截断到上限。
+fn prune_dirs(list: &mut Vec<String>, max: usize) {
+    let raw = std::mem::take(list);
+    let mut seen = std::collections::BTreeSet::new();
+    for item in raw {
+        let p = item.trim().chars().take(512).collect::<String>();
+        if p.is_empty() {
+            continue;
+        }
+        if !std::path::Path::new(&p).is_dir() || !seen.insert(p.clone()) {
+            continue;
+        }
+        list.push(p);
+        if list.len() >= max {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -905,6 +939,48 @@ mod tests {
         c.music_volume = f64::NAN;
         normalize(&mut c, 1920.0, 1080.0);
         assert_eq!(c.music_volume, 0.8, "非有限值回默认");
+    }
+
+    #[test]
+    fn music_order_falls_back_to_sequential() {
+        let mut c = sample();
+        c.music_order = " Shuffle ".into();
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.music_order, "shuffle");
+
+        c.music_order = "random".into();
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.music_order, "order", "不认识的值回顺序播放");
+    }
+
+    /// 默认保存目录必须落在已添加的歌词目录里：目录被移掉就退到第一个，
+    /// 一个都没有就留空（卡片上的「保存歌词」据此提示先加目录）。
+    #[test]
+    fn lyric_save_dir_stays_inside_lyric_folders() {
+        let dir = std::env::temp_dir();
+        let a = dir.join("fy-lrc-a");
+        let b = dir.join("fy-lrc-b");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let a = a.to_string_lossy().to_string();
+        let b = b.to_string_lossy().to_string();
+
+        let mut c = sample();
+        c.lyric_folders = vec![a.clone(), b.clone(), a.clone()];
+        c.lyric_save_dir = b.clone();
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.lyric_folders, vec![a.clone(), b.clone()], "去重后仍保留两个");
+        assert_eq!(c.lyric_save_dir, b, "指定的默认目录保留");
+
+        // 默认目录被移出列表 → 退回第一个
+        c.lyric_folders.retain(|f| f != &b);
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.lyric_save_dir, a);
+
+        // 一个目录都不剩 → 清空
+        c.lyric_folders.clear();
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.lyric_save_dir, "");
     }
 
     #[test]
