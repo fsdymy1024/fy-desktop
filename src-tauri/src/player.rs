@@ -32,6 +32,8 @@ pub struct Track {
     pub artist: String,
     pub album: String,
     pub dur: i64,
+    /// QQ 音乐那种加密容器：文件本身放不了，播放时先解密到缓存
+    pub locked: bool,
 }
 
 /// 播放引擎的对外可见状态。状态线程只读，播放线程只写。
@@ -44,7 +46,9 @@ struct State {
     dur: i64,
     scanning: bool,
     error: String,
-    /// 扫到但解不开的加密文件数（QQ 音乐 .mflac/.mgg 之类），只用来在界面上说明原因
+    /// 正在忙什么（「正在解密 …」），和 `error` 分开：解密不是故障
+    note: String,
+    /// 曲库里需要解密才能播放的文件数（QQ 音乐 .mflac/.mgg 之类）
     locked: usize,
 }
 
@@ -56,6 +60,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     dur: 0,
     scanning: false,
     error: String::new(),
+    note: String::new(),
     locked: 0,
 });
 
@@ -111,11 +116,7 @@ pub fn rescan(app: &AppHandle) {
         st.error.clear();
     }
     // 扫描开始时把上一轮的曲库带上：控制中心的列表不该在重扫期间闪成空
-    let existing = library();
-    let _ = app.emit(
-        "music:library",
-        &serde_json::json!({ "scanning": true, "tracks": existing, "locked": locked() }),
-    );
+    emit_library(app);
 
     let folders = read_folders(app);
     let app2 = app.clone();
@@ -132,11 +133,36 @@ pub fn rescan(app: &AppHandle) {
             if let Some(tx) = CMD.get() {
                 let _ = tx.send(Cmd::Library(tracks.clone()));
             }
-            let _ = app2.emit(
-                "music:library",
-                &serde_json::json!({ "scanning": false, "tracks": tracks, "locked": locked }),
-            );
+            emit_library(&app2);
         });
+}
+
+/// 曲库现况推给界面。载荷不长，UI 那边是整体替换，不用增量。
+fn emit_library(app: &AppHandle) {
+    let payload = match STATE.lock() {
+        Ok(st) => serde_json::json!({
+            "scanning": st.scanning,
+            "tracks": st.tracks,
+            "locked": st.locked,
+            "note": st.note,
+            "error": st.error,
+        }),
+        Err(_) => return,
+    };
+    let _ = app.emit("music:library", payload);
+}
+
+/// 解密要几秒，先把「在忙什么」写进状态，卡片上就不是干等着。
+fn set_note(note: &str) {
+    if let Ok(mut st) = STATE.lock() {
+        if st.note == note {
+            return;
+        }
+        st.note = note.to_string();
+    }
+    if let Some(app) = APP.get() {
+        emit_library(app);
+    }
 }
 
 /// 当前曲库（控制中心列表用）。
@@ -144,9 +170,14 @@ pub fn library() -> Vec<Track> {
     STATE.lock().map(|g| g.tracks.clone()).unwrap_or_default()
 }
 
-/// 被跳过的加密文件数：曲库里没有它们，但界面上要说清楚为什么。
+/// 曲库里需要解密才能播放的文件数（QQ 音乐 .mflac/.mgg 这类）。
 pub fn locked() -> usize {
     STATE.lock().map(|g| g.locked).unwrap_or(0)
+}
+
+/// 正在忙的事（「正在解密 …」），空字符串表示闲着。
+pub fn note() -> String {
+    STATE.lock().map(|g| g.note.clone()).unwrap_or_default()
 }
 
 /// 当前扫描状态与错误，给控制中心显示。
@@ -490,7 +521,7 @@ fn play(
     let mut idx = i.min(tracks.len() - 1);
     // 最多顺着找一整圈，全是坏文件就放弃
     for _ in 0..tracks.len() {
-        match open_decoder(&tracks[idx].path) {
+        match open_track(&tracks[idx].path) {
             Ok(decoder) => {
                 // 标签里常有时长缺失（自录的 wav/m4a 很常见），顺手问一下解码器
                 let dur = decoder
@@ -506,14 +537,16 @@ fn play(
                 *started_at = Instant::now();
                 if let Ok(mut st) = STATE.lock() {
                     st.dur = dur;
+                    // 上一首的失败原因不该挂着：这一首已经放起来了
+                    st.error.clear();
                 }
                 remember_track(&tracks[idx].path);
                 return;
             }
             Err(e) => {
-                eprintln!("[player] 跳过无法解码的文件 {}：{e}", tracks[idx].path);
+                eprintln!("[player] 跳过无法播放的文件 {}：{e}", tracks[idx].path);
                 if let Ok(mut st) = STATE.lock() {
-                    st.error = format!("无法解码：{}", tracks[idx].path);
+                    st.error = format!("{}：{e}", tracks[idx].title);
                 }
                 idx = (idx + 1) % tracks.len();
             }
@@ -559,6 +592,27 @@ fn open_decoder(path: &str) -> Result<Decoder<BufReader<File>>, String> {
     Decoder::new(BufReader::new(file)).map_err(|e| e.to_string())
 }
 
+/// 打开当前曲目。加密文件（`is_locked`）要先解成缓存里的普通音频再交给 rodio：
+/// 解过的直接开，没解过的才去扫内存换 ekey、写缓存（头一次几秒）。
+/// 不先试 `open_decoder`：加密文件的头是随机字节，能不能「碰巧」解析出个
+/// 格式全看运气，判错了就是几秒的噪音。
+fn open_track(path: &str) -> Result<Decoder<BufReader<File>>, String> {
+    let src = Path::new(path);
+    if !is_locked(src) {
+        return open_decoder(path);
+    }
+    let dec = match crate::qmc::cached(src) {
+        Some(p) => p,
+        None => {
+            set_note("正在解密…");
+            let r = crate::qmc::decrypt_to_cache(src);
+            set_note("");
+            r?
+        }
+    };
+    open_decoder(&dec.to_string_lossy())
+}
+
 fn publish(player: Option<&Player>, current: Option<usize>, playing: bool) {
     if let Ok(mut st) = STATE.lock() {
         st.index = current;
@@ -596,9 +650,8 @@ fn is_audio(path: &Path) -> bool {
 }
 
 /// 国内音乐客户端下载的加密容器：QQ 音乐的 `.mflac` / `.mgg`、酷我的 `.tkm` / `.bkcmp3`。
-/// 后缀认得出来，但内容是加过密的——密钥按账号在服务端下发，文件里只留了歌名和歌曲 mid，
-/// `lofty` 读不出标签、`rodio` 也解不开。单独识别是为了在界面上说清楚「不是漏扫」，
-/// 而不是让它们悄无声息地消失。
+/// 文件里只有歌名和歌曲 mid，密钥按账号在服务端下发，`lofty` 读不出标签、`rodio` 也解不开，
+/// 得先走 [`crate::qmc`] 解密（见 [`open_track`]）。认出来后照样进曲库，只是标上 `locked`。
 fn is_locked(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -612,7 +665,18 @@ fn is_locked(path: &Path) -> bool {
     )
 }
 
-/// 扫描结果：能放的曲目，以及被跳过的加密文件数。
+/// 加密容器也进曲库：解过的读缓存那份的标签，没解过的先按文件名显示，
+/// 点开播放时再去解密。这样用户至少能看见自己下过的歌。
+fn read_locked_track(path: &Path) -> Track {
+    let mut t = match crate::qmc::cached(path) {
+        Some(dec) => read_tagged(path, &dec),
+        None => read_tagged(path, path),
+    };
+    t.locked = true;
+    t
+}
+
+/// 扫描结果：能放的曲目（含待解密的加密文件），以及其中的加密文件数。
 fn scan_folders(folders: &[String]) -> (Vec<Track>, usize) {
     use std::collections::BTreeSet;
     let mut seen = BTreeSet::new();
@@ -633,6 +697,7 @@ fn scan_folders(folders: &[String]) -> (Vec<Track>, usize) {
             }
             if is_locked(entry.path()) {
                 locked += 1;
+                out.push(read_locked_track(entry.path()));
                 continue;
             }
             if !is_audio(entry.path()) {
@@ -646,12 +711,18 @@ fn scan_folders(folders: &[String]) -> (Vec<Track>, usize) {
 }
 
 fn read_track(path: &Path) -> Track {
+    read_tagged(path, path)
+}
+
+/// `tag_src` 是真正去读标签的文件：加密文件解出来的那份在缓存里，
+/// `path` 只用来兜底取文件名。
+fn read_tagged(path: &Path, tag_src: &Path) -> Track {
     let mut title = String::new();
     let mut artist = String::new();
     let mut album = String::new();
     let mut dur = 0i64;
 
-    if let Ok(tagged) = lofty::read_from_path(path) {
+    if let Ok(tagged) = lofty::read_from_path(tag_src) {
         dur = tagged.properties().duration().as_millis() as i64;
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
             title = tag.title().map(|s| s.to_string()).unwrap_or_default();
@@ -671,6 +742,7 @@ fn read_track(path: &Path) -> Track {
         artist: artist.trim().to_string(),
         album: album.trim().to_string(),
         dur,
+        locked: false,
     }
 }
 
@@ -692,5 +764,29 @@ mod tests {
             assert!(!is_locked(Path::new(p)), "{p} 是普通音频");
             assert!(is_audio(Path::new(p)), "{p} 应该能播");
         }
+    }
+
+    /// 真文件夹端到端：加密文件进得了曲库，播放前能解出来。要联网 + 本机
+    /// QQ 音乐登录态，所以默认不跑。
+    ///   PowerShell: `$env:FY_MUSIC_DIR="C:\...\VipSongsDownload"` 再跑
+    ///   `cargo test -- --ignored locked_track`
+    /// 想指定某一首就再设 `$env:FY_MUSIC_PICK="Memories"`（文件名包含即可）。
+    #[test]
+    #[ignore]
+    fn locked_track_is_listed_and_decrypts_before_playback() {
+        let dir = std::env::var("FY_MUSIC_DIR").expect("没设 FY_MUSIC_DIR");
+        let pick = std::env::var("FY_MUSIC_PICK").unwrap_or_default();
+        let (tracks, locked) = scan_folders(&[dir]);
+        eprintln!("[player] 曲目 {} 首，其中加密 {locked} 首", tracks.len());
+        let t = tracks
+            .iter()
+            .find(|t| t.locked && (pick.is_empty() || t.path.contains(&pick)))
+            .expect("没扫到符合条件的加密文件");
+        eprintln!("[player] 挑中 {} dur={}", t.title, t.dur);
+        let d = open_track(&t.path).expect("解密后仍然打不开");
+        // ogg 拿不到总长（rodio 对没有尾页信息的流返回 None），曲目时长靠标签兜底
+        let sr = d.sample_rate().get();
+        eprintln!("[player] 解出来能放：{sr} Hz / {:?}", d.total_duration());
+        assert!(sr > 0);
     }
 }

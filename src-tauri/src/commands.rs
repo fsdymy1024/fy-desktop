@@ -1395,7 +1395,7 @@ pub fn set_music_mode(
     Ok(())
 }
 
-/// 本地曲库：曲目列表 + 扫描状态 + 最近一次错误 + 被跳过的加密文件数。
+/// 本地曲库：曲目列表 + 扫描状态 + 最近一次错误 + 正在忙的事 + 需解密的加密文件数。
 #[tauri::command]
 pub fn music_library() -> serde_json::Value {
     #[cfg(feature = "local-player")]
@@ -1405,12 +1405,19 @@ pub fn music_library() -> serde_json::Value {
             "tracks": crate::player::library(),
             "scanning": scanning,
             "error": error,
+            "note": crate::player::note(),
             "locked": crate::player::locked(),
         })
     }
     #[cfg(not(feature = "local-player"))]
     {
-        serde_json::json!({ "tracks": [], "scanning": false, "error": "本地播放器未编译进来", "locked": 0 })
+        serde_json::json!({
+            "tracks": [],
+            "scanning": false,
+            "error": "本地播放器未编译进来",
+            "note": "",
+            "locked": 0
+        })
     }
 }
 

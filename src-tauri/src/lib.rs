@@ -19,6 +19,8 @@ pub mod monitor;
 pub mod music;
 #[cfg(feature = "local-player")]
 pub mod player;
+#[cfg(feature = "local-player")]
+pub mod qmc;
 pub mod sensors;
 pub mod state;
 pub mod sysinfo;

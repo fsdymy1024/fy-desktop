@@ -151,7 +151,7 @@ const H = {
   musicSessions: [],
   music: null,
   /// 本地曲库：tracks 是后端扫出来的曲目，scanning 时列表可能还是上一轮的
-  musicLibrary: { tracks: [], scanning: false, error: '', locked: 0 },
+  musicLibrary: { tracks: [], scanning: false, error: '', note: '', locked: 0 },
   /// 歌词目录：folders 是配置里的目录，save 是默认保存目录，count 是索引到的 .lrc 数
   lyricDirs: { folders: [], save: '', count: 0, scanning: false },
   /// 歌词候选：null = 正在匹配；[] = 查完没有；对应 key 变了就重新拉
@@ -611,10 +611,11 @@ async function loadMusicLibrary() {
       tracks: Array.isArray(lib?.tracks) ? lib.tracks : [],
       scanning: !!lib?.scanning,
       error: lib?.error || '',
+      note: lib?.note || '',
       locked: Number(lib?.locked) || 0
     };
   } catch (e) {
-    H.musicLibrary = { tracks: [], scanning: false, error: String(e?.message || e), locked: 0 };
+    H.musicLibrary = { tracks: [], scanning: false, error: String(e?.message || e), note: '', locked: 0 };
   }
   if (H.view === 'music') renderMusic();
 }
@@ -800,18 +801,18 @@ function renderMusicLocal() {
   if (vnote) vnote.textContent = `${volEl && document.activeElement === volEl ? Number(volEl.value) : vol}%`;
 
   const tracks = Array.isArray(lib.tracks) ? lib.tracks : [];
-  // QQ 音乐 .mflac/.mgg 这类加密文件解不开，只报个数，免得让人以为文件夹漏扫了
+  // QQ 音乐 .mflac/.mgg 这类加密文件也列进来了，播放时后端解密，这里只标个数
   const locked = Number(lib.locked) || 0;
   const tnote = $('#music-track-note');
   if (tnote) {
-    tnote.textContent = lib.error
-      ? '扫描出错'
-      : lib.scanning
-        ? '扫描中…'
-        : tracks.length
-          ? `${tracks.length} 首${locked ? ` · ${locked} 首加密` : ''}`
-          : locked
-            ? '全是加密'
+    tnote.textContent = lib.note
+      ? lib.note
+      : lib.error
+        ? '播放出错'
+        : lib.scanning
+          ? '扫描中…'
+          : tracks.length
+            ? `${tracks.length} 首${locked ? ` · ${locked} 首加密` : ''}`
             : '空';
   }
 
@@ -821,11 +822,9 @@ function renderMusicLocal() {
     box.innerHTML = `<div class="fav-empty">${
       lib.error
         ? `扫描失败：${esc(lib.error)}`
-        : locked
-          ? `扫到 ${locked} 首 QQ 音乐的加密文件（.mflac / .mgg），密钥在服务端按账号下发，本地解不开。在 QQ 音乐里单曲购买后重新下载，得到的普通 flac / ogg 就能在这里播。`
-          : folders.length
-            ? '这些文件夹里还没扫到能放的音频文件。'
-            : '先添加一个音乐文件夹，曲库会自动扫出来。'
+        : folders.length
+          ? '这些文件夹里还没扫到能放的音频文件。'
+          : '先添加一个音乐文件夹，曲库会自动扫出来。'
     }</div>`;
     return;
   }
@@ -834,21 +833,17 @@ function renderMusicLocal() {
   const cur = H.music?.source === 'local' ? H.music : null;
   const rows = tracks.slice(0, LIMIT).map((t, i) => {
     const on = !!cur && cur.title === t.title && (cur.artist || '') === (t.artist || '');
+    const sub = [t.artist, t.album].filter(Boolean).join(' · ') || (t.locked ? '加密 · 播放时自动解密' : '未知歌手');
     return `<button class="all-entry ${on ? 'on' : ''}" data-act="music-track" data-index="${i}">
-      <span class="dotmark">${on ? '●' : '♪'}</span>
+      <span class="dotmark">${on ? '●' : t.locked ? '🔒' : '♪'}</span>
       <span class="idx">${i + 1}</span>
-      <span class="nm">${esc(t.title || '未命名')}<small>${esc([t.artist, t.album].filter(Boolean).join(' · ') || '未知歌手')}</small></span>
+      <span class="nm">${esc(t.title || '未命名')}<small>${esc(sub)}</small></span>
       <span class="tag">${t.dur > 0 ? fmtMs(t.dur) : '—'}</span>
     </button>`;
   });
   if (tracks.length > LIMIT) {
     rows.push(
       `<div class="fav-empty">还有 ${tracks.length - LIMIT} 首没列出来，列表太长会影响打开速度。</div>`
-    );
-  }
-  if (locked) {
-    rows.push(
-      `<div class="fav-empty">另有 ${locked} 首是 QQ 音乐的加密文件（.mflac / .mgg），密钥在服务端，解不开所以没列出来。在 QQ 音乐里单曲购买后重新下载，或先转成普通 flac / ogg。</div>`
     );
   }
   box.innerHTML = rows.join('');
@@ -2044,6 +2039,7 @@ function bindEvents() {
       tracks: Array.isArray(p.tracks) ? p.tracks : H.musicLibrary.tracks,
       scanning: !!p.scanning,
       error: p.error || '',
+      note: p.note || '',
       locked: Number(p.locked) || 0
     };
     if (H.view === 'music') renderMusic();
