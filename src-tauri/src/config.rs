@@ -293,6 +293,10 @@ pub struct Config {
     /// 保存歌词的默认目录，必须是 `lyric_folders` 里的一项；空 = 用第一个目录。
     #[serde(default)]
     pub lyric_save_dir: String,
+    /// 默认音乐目录是否已经铺过一次。铺过之后用户再删掉就不自动加回来，
+    /// 否则「移除 Music 文件夹」下次启动又会原地出现。
+    #[serde(default)]
+    pub music_seeded: bool,
 }
 
 fn d_material() -> String {
@@ -395,6 +399,7 @@ impl Config {
             music_order: d_music_order(),
             lyric_folders: Vec::new(),
             lyric_save_dir: String::new(),
+            music_seeded: false,
         }
     }
 }
@@ -491,6 +496,9 @@ pub fn load_or_default(design_w: f64, design_h: f64) -> Config {
             // 老配置只有单份 weather：启动时就并进地区列表，
             // 否则后台天气循环会因为没有地区而一份都不拉。
             normalize_weather(&mut cfg);
+            if seed_music_dirs(&mut cfg, default_music_dir().as_deref()) {
+                save(&cfg);
+            }
             return cfg;
         }
         // 配置坏了不至于打不开：备份一份再重建
@@ -499,9 +507,57 @@ pub fn load_or_default(design_w: f64, design_h: f64) -> Config {
 
     // v0.1（Electron 版）只做虚拟分组，没真正移动过文件，
     // 布局与尺寸规范也全变了，所以不做迁移，直接从默认布局开始。
-    let cfg = Config::default_for(design_w, design_h);
+    let mut cfg = Config::default_for(design_w, design_h);
+    seed_music_dirs(&mut cfg, default_music_dir().as_deref());
     save(&cfg);
     cfg
+}
+
+/* ------------------------- 默认音乐目录 ------------------------- */
+
+/// 用户目录下的 `Music`。不在就返回 `None`：那是用户自己的文件夹，
+/// 没有也不该替他建一个空的 Music——只在它已经存在时拿来当默认曲库。
+fn default_music_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").filter(|s| !s.is_empty())?;
+    let music = PathBuf::from(home).join("Music");
+    if music.is_dir() {
+        Some(music)
+    } else {
+        None
+    }
+}
+
+/// 首次运行铺默认目录：曲库 = `<用户目录>\Music`，歌词 = 它下面的 `Lrc`。
+/// `Lrc` 在 `Music` 已经存在时补建（用户要求「没有就建」），`Music` 本身不建。
+/// 只铺一次（`music_seeded`），之后用户删掉哪个都不会自动加回来。
+/// 返回值表示配置是否被改动，调用方据此决定要不要立刻落盘。
+fn seed_music_dirs(cfg: &mut Config, music: Option<&std::path::Path>) -> bool {
+    if cfg.music_seeded {
+        return false;
+    }
+    // Music 不存在：这次什么都不动，也不打标记——用户以后建了它，下次启动还能铺上
+    let Some(music) = music else { return false };
+    let mut changed = false;
+    let music_s = music.to_string_lossy().to_string();
+    if cfg.music_folders.is_empty() {
+        cfg.music_folders.push(music_s.clone());
+        changed = true;
+    }
+    if cfg.lyric_folders.is_empty() {
+        // 目录在 Music 里面，父目录已经有了，create_dir_all 只会补这一层；
+        // 建不出来（权限 / 只读盘）就干脆不加，免得索引每次扫一个不存在的路径
+        let lrc = music.join("Lrc");
+        if std::fs::create_dir_all(&lrc).is_ok() {
+            let lrc_s = lrc.to_string_lossy().to_string();
+            cfg.lyric_folders.push(lrc_s.clone());
+            if cfg.lyric_save_dir.trim().is_empty() {
+                cfg.lyric_save_dir = lrc_s;
+            }
+            changed = true;
+        }
+    }
+    cfg.music_seeded = true;
+    changed
 }
 
 pub fn save(cfg: &Config) {
@@ -981,6 +1037,41 @@ mod tests {
         c.lyric_folders.clear();
         normalize(&mut c, 1920.0, 1080.0);
         assert_eq!(c.lyric_save_dir, "");
+    }
+
+    #[test]
+    fn seed_music_dirs_skips_missing_music_folder() {
+        let mut c = sample();
+        assert!(!seed_music_dirs(&mut c, None));
+        assert!(c.music_folders.is_empty(), "Music 不在时不拿它当默认曲库");
+        assert!(c.lyric_folders.is_empty(), "更不该替用户建目录");
+        assert!(!c.music_seeded, "也不打标记——用户以后建了 Music 还能铺上");
+    }
+
+    #[test]
+    fn seed_music_dirs_adds_music_and_lrc_only_once() {
+        let root = std::env::temp_dir().join("fy-seed-music");
+        let music = root.join("Music");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&music).unwrap();
+
+        let mut c = sample();
+        assert!(seed_music_dirs(&mut c, Some(&music)));
+        assert_eq!(c.music_folders, vec![music.to_string_lossy().to_string()]);
+        let lrc = music.join("Lrc");
+        assert!(lrc.is_dir(), "Music 在的时候顺手把 Lrc 建出来");
+        assert_eq!(c.lyric_folders, vec![lrc.to_string_lossy().to_string()]);
+        assert_eq!(c.lyric_save_dir, lrc.to_string_lossy(), "默认保存目录就是它");
+
+        // 用户删干净之后不再自动加回来
+        c.music_folders.clear();
+        c.lyric_folders.clear();
+        c.lyric_save_dir.clear();
+        assert!(!seed_music_dirs(&mut c, Some(&music)));
+        assert!(c.music_folders.is_empty());
+        assert!(c.lyric_folders.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
