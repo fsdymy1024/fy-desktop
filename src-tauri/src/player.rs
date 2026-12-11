@@ -1,0 +1,594 @@
+//! 内置本地播放器（只在 `local-player` 特性下编译）。
+//!
+//! 和 `music.rs` 里那条 SMTC 链并存：`music_mode == "local"` 时由这里产出
+//! **同形的 `MusicSnapshot`** 并接管播放控制，卡片、歌词、可视化都不感知来源。
+//!
+//! 分工：
+//! - 一条播放线程独占 rodio 的 `MixerDeviceSink` + `Player`（音频流不是 `Send`，
+//!   必须待在同一个线程里），命令走 `mpsc`，状态写回 `STATE`。
+//! - 扫描线程递归读文件夹，`lofty` 取标签，扫完把曲库交给播放线程并发事件。
+//! - 状态线程（`music.rs`）每拍读 [`snapshot`]，套上歌词管线，再统一广播。
+
+use serde::Serialize;
+use std::fs::File;
+use std::io::BufReader;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
+use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::music::MusicSnapshot;
+
+/// 曲库里的一个文件。`dur` 来自标签，未知时是 0（播放中会退回解码时长）。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Track {
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub dur: i64,
+}
+
+/// 播放引擎的对外可见状态。状态线程只读，播放线程只写。
+struct State {
+    tracks: Vec<Track>,
+    index: Option<usize>,
+    playing: bool,
+    pos: i64,
+    /// 当前曲目的真实时长：标签里的时长缺失时用它兜底
+    dur: i64,
+    scanning: bool,
+    error: String,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    tracks: Vec::new(),
+    index: None,
+    playing: false,
+    pos: 0,
+    dur: 0,
+    scanning: false,
+    error: String::new(),
+});
+
+/// 播放线程的命令入口。首次 [`spawn`] 时装上。
+static CMD: OnceLock<Sender<Cmd>> = OnceLock::new();
+/// 播放线程要用它读配置、发事件。
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+enum Cmd {
+    PlayIndex(usize),
+    Toggle,
+    Next,
+    Prev,
+    Seek(i64),
+    Volume(f64),
+    Library(Vec<Track>),
+    /// 停掉并清空当前曲目（切回系统播放器时用，别让两路声音叠在一起）
+    Stop,
+}
+
+/* ------------------------------ 对外接口 ------------------------------ */
+
+/// 起播放线程 + 首次扫描。进程启动调一次即可，重复调用没有副作用。
+pub fn spawn(app: AppHandle) {
+    let _ = APP.set(app.clone());
+
+    let (tx, rx) = mpsc::channel();
+    if CMD.set(tx).is_err() {
+        return; // 已经起过一次
+    }
+    let _ = std::thread::Builder::new()
+        .name("fy-player".into())
+        .spawn(move || engine_loop(rx));
+
+    if crate::music::local_mode(&app) {
+        rescan(&app);
+    }
+}
+
+/// 重新扫全部文件夹。扫描在独立线程里跑，别拖住命令/UI。
+pub fn rescan(app: &AppHandle) {
+    {
+        let mut st = match STATE.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if st.scanning {
+            return; // 正在扫，别叠一层
+        }
+        st.scanning = true;
+        st.error.clear();
+    }
+    // 扫描开始时把上一轮的曲库带上：控制中心的列表不该在重扫期间闪成空
+    let existing = library();
+    let _ = app.emit(
+        "music:library",
+        &serde_json::json!({ "scanning": true, "tracks": existing }),
+    );
+
+    let folders = read_folders(app);
+    let app2 = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("fy-player-scan".into())
+        .spawn(move || {
+            let tracks = scan_folders(&folders);
+            if let Ok(mut st) = STATE.lock() {
+                st.tracks = tracks.clone();
+                st.scanning = false;
+            }
+            // 交给播放线程：曲库换了，当前索引可能失效
+            if let Some(tx) = CMD.get() {
+                let _ = tx.send(Cmd::Library(tracks.clone()));
+            }
+            let _ = app2.emit(
+                "music:library",
+                &serde_json::json!({ "scanning": false, "tracks": tracks }),
+            );
+        });
+}
+
+/// 当前曲库（控制中心列表用）。
+pub fn library() -> Vec<Track> {
+    STATE.lock().map(|g| g.tracks.clone()).unwrap_or_default()
+}
+
+/// 当前扫描状态与错误，给控制中心显示。
+pub fn scan_state() -> (bool, String) {
+    STATE
+        .lock()
+        .map(|g| (g.scanning, g.error.clone()))
+        .unwrap_or((false, String::new()))
+}
+
+/// 状态线程每拍调用：产出与 SMTC 同形的快照。
+pub fn snapshot() -> Option<MusicSnapshot> {
+    let st = STATE.lock().ok()?;
+    let Some(i) = st.index else {
+        return Some(MusicSnapshot::default());
+    };
+    let Some(t) = st.tracks.get(i) else {
+        return Some(MusicSnapshot::default());
+    };
+    Some(MusicSnapshot {
+        source: "local".into(),
+        app: "本地音乐".into(),
+        title: t.title.clone(),
+        artist: t.artist.clone(),
+        album: t.album.clone(),
+        playing: st.playing,
+        pos: st.pos,
+        // 标签里没写时长的曲目退回解码器报的时长；都没有就留 0，卡片按未知处理
+        dur: if t.dur > 0 { t.dur } else { st.dur },
+        prev: !st.tracks.is_empty(),
+        next: !st.tracks.is_empty(),
+        lyric_id: crate::music::lyric_key(&t.title, &t.artist),
+        lyric: Vec::new(),
+    })
+}
+
+/// 路由播放控制：动作名和 SMTC 那条保持一致。
+pub fn control(action: &str, position: Option<i64>) -> Result<(), String> {
+    let tx = CMD.get().ok_or_else(|| "本地播放器未启动".to_string())?;
+    let cmd = match action {
+        "toggle" => Cmd::Toggle,
+        "next" => Cmd::Next,
+        "prev" => Cmd::Prev,
+        "seek" => Cmd::Seek(position.unwrap_or(0).max(0)),
+        other => return Err(format!("未知的音乐操作：{other}")),
+    };
+    tx.send(cmd).map_err(|e| e.to_string())
+}
+
+/// 直接播曲库第 index 首（控制中心点列表用）。
+pub fn play_index(index: usize) -> Result<(), String> {
+    let tx = CMD.get().ok_or_else(|| "本地播放器未启动".to_string())?;
+    tx.send(Cmd::PlayIndex(index)).map_err(|e| e.to_string())
+}
+
+/// 设置音量 0..1（调用方负责落盘到配置）。
+pub fn set_volume(volume: f64) -> Result<(), String> {
+    let tx = CMD.get().ok_or_else(|| "本地播放器未启动".to_string())?;
+    tx.send(Cmd::Volume(volume.clamp(0.0, 1.0)))
+        .map_err(|e| e.to_string())
+}
+
+/// 停止本地播放。切回系统播放器时调用，避免两路声音同时响。
+pub fn stop() {
+    if let Some(tx) = CMD.get() {
+        let _ = tx.send(Cmd::Stop);
+    }
+}
+
+/* ------------------------------ 播放线程 ------------------------------ */
+
+/// 音频输出。**只在真的要播时才打开**：默认走 SMTC 的用户不该被一个闲置的
+/// 输出流一直占着音频设备（还会让系统音频引擎保持唤醒）。
+struct Engine {
+    // sink 必须活到 Player 用完，否则流一关就没声了
+    _sink: MixerDeviceSink,
+    player: Player,
+}
+
+impl Engine {
+    fn open(volume: f64) -> Result<Engine, String> {
+        let sink = DeviceSinkBuilder::open_default_sink()
+            .map_err(|e| format!("打不开音频输出设备：{e}"))?;
+        let player = Player::connect_new(sink.mixer());
+        player.set_volume(volume as f32);
+        Ok(Engine { _sink: sink, player })
+    }
+}
+
+/// 拿到播放器；第一次用到时才开设备，失败把原因写进 STATE 给控制中心看。
+fn with_engine<R>(
+    engine: &mut Option<Engine>,
+    volume: f64,
+    f: impl FnOnce(&Player) -> R,
+) -> Option<R> {
+    if engine.is_none() {
+        match Engine::open(volume) {
+            Ok(e) => {
+                *engine = Some(e);
+                // 之前打不开设备的错误已经过时了
+                if let Ok(mut st) = STATE.lock() {
+                    st.error.clear();
+                }
+            }
+            Err(msg) => {
+                eprintln!("[player] {msg}");
+                if let Ok(mut st) = STATE.lock() {
+                    st.error = msg;
+                }
+                return None;
+            }
+        }
+    }
+    engine.as_ref().map(|e| f(&e.player))
+}
+
+fn engine_loop(rx: Receiver<Cmd>) {
+    let mut engine: Option<Engine> = None;
+
+    let mut tracks: Vec<Track> = library();
+    let mut current: Option<usize> = None;
+    let mut playing = false;
+    let mut volume = APP
+        .get()
+        .map(|a| {
+            a.try_state::<crate::state::AppState>()
+                .map(|s| s.config().music_volume)
+                .unwrap_or(0.8)
+        })
+        .unwrap_or(0.8);
+
+    // 曲末判定：刚 append 后队列还没被消费，`empty()` 可能短暂为真，
+    // 用一个宽限期避开这段，防止刚点播放就连跳好几首。
+    let mut started_at = Instant::now() - Duration::from_secs(1);
+
+    loop {
+        match rx.recv_timeout(Duration::from_millis(120)) {
+            Ok(Cmd::PlayIndex(i)) => {
+                with_engine(&mut engine, volume, |p| {
+                    play(p, &tracks, i, volume, &mut current, &mut playing, &mut started_at)
+                });
+            }
+            Ok(Cmd::Toggle) => {
+                with_engine(&mut engine, volume, |p| {
+                    if current.is_none() {
+                        play(p, &tracks, 0, volume, &mut current, &mut playing, &mut started_at);
+                    } else if p.empty() {
+                        // 上一首已经放完（或停在末尾）：重放当前这首
+                        let i = current.unwrap_or(0);
+                        play(p, &tracks, i, volume, &mut current, &mut playing, &mut started_at);
+                    } else if p.is_paused() {
+                        p.play();
+                        playing = true;
+                    } else {
+                        p.pause();
+                        playing = false;
+                    }
+                });
+            }
+            Ok(Cmd::Next) => {
+                with_engine(&mut engine, volume, |p| {
+                    step(p, &tracks, &mut current, 1, volume, &mut playing, &mut started_at)
+                });
+            }
+            Ok(Cmd::Prev) => {
+                with_engine(&mut engine, volume, |p| {
+                    step(p, &tracks, &mut current, -1, volume, &mut playing, &mut started_at)
+                });
+            }
+            Ok(Cmd::Seek(ms)) => {
+                with_engine(&mut engine, volume, |p| {
+                    let target = Duration::from_millis(ms.max(0) as u64);
+                    let ok = p.try_seek(target).is_ok();
+                    if let Some(app) = APP.get() {
+                        let _ = app.emit(
+                            "music:seek-result",
+                            &serde_json::json!({ "ok": ok, "pos": ms }),
+                        );
+                    }
+                });
+            }
+            Ok(Cmd::Volume(v)) => {
+                volume = v.clamp(0.0, 1.0);
+                // 设备还没开就只记下来，Engine::open 时会带上这个音量
+                if let Some(e) = &engine {
+                    e.player.set_volume(volume as f32);
+                }
+            }
+            Ok(Cmd::Library(next)) => {
+                tracks = next;
+                let stale = current.map(|i| i >= tracks.len()).unwrap_or(false);
+                if stale || tracks.is_empty() {
+                    // 曲库缩水后当前索引越界：停掉，别让快照指到别人
+                    if let Some(e) = &engine {
+                        e.player.clear();
+                    }
+                    current = None;
+                    playing = false;
+                }
+            }
+            Ok(Cmd::Stop) => {
+                if let Some(e) = &engine {
+                    e.player.clear();
+                }
+                current = None;
+                playing = false;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+
+        // 播完一首自动下一首；到末尾就停在最后一首，不循环整张表
+        if playing && current.is_some() {
+            if let Some(e) = &engine {
+                if e.player.empty() && started_at.elapsed() > Duration::from_millis(400) {
+                    let last = tracks.len().saturating_sub(1);
+                    match current {
+                        Some(i) if i < last => play(
+                            &e.player,
+                            &tracks,
+                            i + 1,
+                            volume,
+                            &mut current,
+                            &mut playing,
+                            &mut started_at,
+                        ),
+                        _ => {
+                            playing = false;
+                            e.player.pause();
+                        }
+                    }
+                }
+            }
+        }
+
+        publish(engine.as_ref().map(|e| &e.player), current, playing);
+    }
+}
+
+/// 播放第 i 首。解码失败就顺延到下一首，避免坏文件卡死整条链。
+fn play(
+    player: &Player,
+    tracks: &[Track],
+    i: usize,
+    volume: f64,
+    current: &mut Option<usize>,
+    playing: &mut bool,
+    started_at: &mut Instant,
+) {
+    if tracks.is_empty() {
+        return;
+    }
+    let mut idx = i.min(tracks.len() - 1);
+    // 最多顺着找一整圈，全是坏文件就放弃
+    for _ in 0..tracks.len() {
+        match open_decoder(&tracks[idx].path) {
+            Ok(decoder) => {
+                // 标签里常有时长缺失（自录的 wav/m4a 很常见），顺手问一下解码器
+                let dur = decoder
+                    .total_duration()
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                player.clear();
+                player.append(decoder);
+                player.set_volume(volume as f32);
+                player.play();
+                *current = Some(idx);
+                *playing = true;
+                *started_at = Instant::now();
+                if let Ok(mut st) = STATE.lock() {
+                    st.dur = dur;
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("[player] 跳过无法解码的文件 {}：{e}", tracks[idx].path);
+                if let Ok(mut st) = STATE.lock() {
+                    st.error = format!("无法解码：{}", tracks[idx].path);
+                }
+                idx = (idx + 1) % tracks.len();
+            }
+        }
+    }
+}
+
+fn step(
+    player: &Player,
+    tracks: &[Track],
+    current: &mut Option<usize>,
+    delta: i32,
+    volume: f64,
+    playing: &mut bool,
+    started_at: &mut Instant,
+) {
+    if tracks.is_empty() {
+        return;
+    }
+    let len = tracks.len() as i32;
+    let base = current.unwrap_or(0) as i32;
+    let next = ((base + delta) % len + len) % len; // 上下首绕回，符合音乐播放器习惯
+    play(player, tracks, next as usize, volume, current, playing, started_at);
+}
+
+fn open_decoder(path: &str) -> Result<Decoder<BufReader<File>>, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    Decoder::new(BufReader::new(file)).map_err(|e| e.to_string())
+}
+
+fn publish(player: Option<&Player>, current: Option<usize>, playing: bool) {
+    if let Ok(mut st) = STATE.lock() {
+        st.index = current;
+        match player {
+            Some(p) => {
+                st.playing = playing && !p.is_paused();
+                st.pos = p.get_pos().as_millis() as i64;
+            }
+            None => {
+                st.playing = false;
+                st.pos = 0;
+            }
+        }
+    }
+}
+
+/* ------------------------------ 曲库扫描 ------------------------------ */
+
+fn read_folders(app: &AppHandle) -> Vec<String> {
+    app.try_state::<crate::state::AppState>()
+        .map(|s| s.config().music_folders)
+        .unwrap_or_default()
+}
+
+/// 这些扩展名 rodio 都能解（mp4/m4a 走 AAC），其余一律跳过。
+fn is_audio(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("mp3") | Some("flac") | Some("wav") | Some("ogg") | Some("oga") | Some("m4a")
+            | Some("mp4") | Some("aac")
+    )
+}
+
+fn scan_folders(folders: &[String]) -> Vec<Track> {
+    use std::collections::BTreeSet;
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for folder in folders {
+        for entry in walkdir::WalkDir::new(folder)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if !entry.file_type().is_file() || !is_audio(entry.path()) {
+                continue;
+            }
+            let path = entry.path().to_string_lossy().to_string();
+            if !seen.insert(path.clone()) {
+                continue; // 多个文件夹嵌套时去重
+            }
+            out.push(read_track(entry.path()));
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path)); // 稳定顺序，列表不随扫描次序跳
+    out
+}
+
+fn read_track(path: &Path) -> Track {
+    let mut title = String::new();
+    let mut artist = String::new();
+    let mut album = String::new();
+    let mut dur = 0i64;
+
+    if let Ok(tagged) = lofty::read_from_path(path) {
+        dur = tagged.properties().duration().as_millis() as i64;
+        if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+            title = tag.title().map(|s| s.to_string()).unwrap_or_default();
+            artist = tag.artist().map(|s| s.to_string()).unwrap_or_default();
+            album = tag.album().map(|s| s.to_string()).unwrap_or_default();
+        }
+    }
+    if title.trim().is_empty() {
+        title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+    }
+    Track {
+        path: path.to_string_lossy().to_string(),
+        title: title.trim().to_string(),
+        artist: artist.trim().to_string(),
+        album: album.trim().to_string(),
+        dur,
+    }
+}
+
+/* ------------------------------ 选文件夹 ------------------------------ */
+
+/// 弹系统原生文件夹选择框，返回绝对路径；用户取消返回空串。
+/// 用独立 STA 线程跑：命令线程的 COM 套间不确定，Shell 对话框要 STA。
+pub fn pick_folder() -> Result<String, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("fy-player-pick".into())
+        .spawn(move || {
+            let _ = tx.send(pick_folder_blocking());
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+fn pick_folder_blocking() -> Result<String, String> {
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FILEOPENDIALOGOPTIONS, FOS_FORCEFILESYSTEM,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    unsafe {
+        // Shell 对话框建议 STA；若本线程已被初始化成别的套间，沿用即可
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| e.to_string())?;
+        let opts = dialog.GetOptions().map_err(|e| e.to_string())?;
+        let flags = opts.0 | FOS_PICKFOLDERS.0 | FOS_FORCEFILESYSTEM.0;
+        dialog
+            .SetOptions(FILEOPENDIALOGOPTIONS(flags))
+            .map_err(|e| e.to_string())?;
+
+        if let Err(e) = dialog.Show(None) {
+            // 0x800704C7 = 用户取消，不当错误
+            if e.code().0 as u32 == 0x8007_04C7 {
+                return Ok(String::new());
+            }
+            return Err(e.to_string());
+        }
+
+        let item = dialog.GetResult().map_err(|e| e.to_string())?;
+        let pw = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(|e| e.to_string())?;
+        let out = pw.to_string().map_err(|e| e.to_string())?;
+        CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+        Ok(out)
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_folder_blocking() -> Result<String, String> {
+    Err("当前平台不支持文件夹选择".into())
+}

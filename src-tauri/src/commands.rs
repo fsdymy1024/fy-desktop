@@ -1225,7 +1225,22 @@ pub fn music_sessions() -> Vec<crate::music::MusicSession> {
 }
 
 #[tauri::command]
-pub fn music_control(action: String, position: Option<i64>) -> Result<(), String> {
+pub fn music_control(
+    state: State<'_, AppState>,
+    action: String,
+    position: Option<i64>,
+) -> Result<(), String> {
+    // 本地模式整条控制链都走内置播放器；SMTC 的队列在这里不该被碰到
+    if state.config().music_mode == "local" {
+        #[cfg(feature = "local-player")]
+        {
+            return crate::player::control(&action, position);
+        }
+        #[cfg(not(feature = "local-player"))]
+        {
+            return Err("本地播放器未编译进来".into());
+        }
+    }
     let a = match action.as_str() {
         "toggle" => crate::music::Action::Toggle,
         "next" => crate::music::Action::Next,
@@ -1308,6 +1323,144 @@ pub fn set_lyric_pick(
             serde_json::json!({ "id": key, "lines": lines }),
         );
     }
+    broadcast_config(&app);
+    Ok(())
+}
+
+/* ------------------------- 本地播放器（local-player） ------------------------- */
+
+/// 切换音乐来源：`smtc` 接管系统播放器，`local` 用内置播放器放本地文件。
+#[tauri::command]
+pub fn set_music_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<(), String> {
+    // 没编进本地播放器的版本直接拒绝，别让界面切过去看到一片空
+    #[cfg(not(feature = "local-player"))]
+    if mode.trim().eq_ignore_ascii_case("local") {
+        return Err("本地播放器未编译进来".into());
+    }
+    let design = *crate::state::lock(&state.design);
+    state.with_config(|c| {
+        c.music_mode = mode;
+        crate::config::normalize(c, design.0, design.1);
+    });
+    #[cfg(feature = "local-player")]
+    {
+        if state.config().music_mode == "local" {
+            crate::player::rescan(&app);
+        } else {
+            // 切回系统播放器：本地引擎还在放的话要先停下，别两路声音叠在一起
+            crate::player::stop();
+        }
+    }
+    // 叫醒状态线程，卡片不必等下一个轮询周期才切换来源
+    crate::music::request(crate::music::Action::Refresh);
+    broadcast_config(&app);
+    Ok(())
+}
+
+/// 本地曲库：曲目列表 + 扫描状态 + 最近一次错误。
+#[tauri::command]
+pub fn music_library() -> serde_json::Value {
+    #[cfg(feature = "local-player")]
+    {
+        let (scanning, error) = crate::player::scan_state();
+        serde_json::json!({
+            "tracks": crate::player::library(),
+            "scanning": scanning,
+            "error": error,
+        })
+    }
+    #[cfg(not(feature = "local-player"))]
+    {
+        serde_json::json!({ "tracks": [], "scanning": false, "error": "本地播放器未编译进来" })
+    }
+}
+
+/// 弹系统文件夹选择框并加入曲库。取消时原样返回现有列表。
+#[tauri::command]
+pub fn music_add_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    #[cfg(feature = "local-player")]
+    {
+        let picked = crate::player::pick_folder()?;
+        if picked.trim().is_empty() {
+            return Ok(state.config().music_folders);
+        }
+        let design = *crate::state::lock(&state.design);
+        state.with_config(|c| {
+            c.music_folders.push(picked.clone());
+            crate::config::normalize(c, design.0, design.1);
+        });
+        broadcast_config(&app);
+        crate::player::rescan(&app);
+        Ok(state.config().music_folders)
+    }
+    #[cfg(not(feature = "local-player"))]
+    {
+        let _ = (&app, &state);
+        Err("本地播放器未编译进来".into())
+    }
+}
+
+/// 从曲库移除一个文件夹并重扫。
+#[tauri::command]
+pub fn music_remove_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder: String,
+) -> Result<(), String> {
+    let design = *crate::state::lock(&state.design);
+    state.with_config(|c| {
+        c.music_folders.retain(|f| f != &folder);
+        crate::config::normalize(c, design.0, design.1);
+    });
+    #[cfg(feature = "local-player")]
+    crate::player::rescan(&app);
+    broadcast_config(&app);
+    Ok(())
+}
+
+/// 手动重扫曲库。
+#[tauri::command]
+pub fn music_rescan(app: AppHandle) {
+    #[cfg(feature = "local-player")]
+    crate::player::rescan(&app);
+    let _ = &app;
+}
+
+/// 播放曲库第 index 首。
+#[tauri::command]
+pub fn music_play_index(index: usize) -> Result<(), String> {
+    #[cfg(feature = "local-player")]
+    {
+        crate::player::play_index(index)
+    }
+    #[cfg(not(feature = "local-player"))]
+    {
+        let _ = index;
+        Err("本地播放器未编译进来".into())
+    }
+}
+
+/// 设置本地播放器音量（持久化到配置）。
+#[tauri::command]
+pub fn music_set_volume(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    volume: f64,
+) -> Result<(), String> {
+    let design = *crate::state::lock(&state.design);
+    state.with_config(|c| {
+        c.music_volume = volume;
+        crate::config::normalize(c, design.0, design.1);
+    });
+    #[cfg(feature = "local-player")]
+    crate::player::set_volume(state.config().music_volume)?;
     broadcast_config(&app);
     Ok(())
 }

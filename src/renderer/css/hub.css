@@ -1074,6 +1074,56 @@ body[data-page="about"] .page-about {
   padding: 0 6px;
 }
 
+/* 内置播放器音量：浏览器默认滑块在深色底上几乎看不见轨道 */
+.srow2 input[type="range"] {
+  width: 128px;
+  height: 18px;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.srow2 input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 3px;
+  background: var(--line2);
+}
+
+.srow2 input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.28);
+}
+
+/* 本地曲库：上千首也不能把设置页撑成无限长，限高滚动 */
+.tracklist {
+  max-height: 232px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.tracklist::-webkit-scrollbar {
+  width: 8px;
+}
+
+.tracklist::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.tracklist::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+  background-clip: content-box;
+}
+
 /* 维护：一张整宽卡片，两项各占一列，中间用竖线分开 */
 .maint {
   display: grid;

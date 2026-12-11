@@ -217,7 +217,7 @@
           <div class="head">
             <div>
               <h2>音乐控制</h2>
-              <p>选桌面音乐卡要控制的播放器。QQ音乐、网易云音乐、酷狗、Spotify 这些开着就会出现在下面，不用填路径。</p>
+              <p>选桌面音乐卡要控制的播放器。QQ音乐、网易云音乐、酷狗、Spotify 这些开着就会出现在下面，不用填路径；没装这些播放器，也可以切到内置播放器直接放本机文件。</p>
             </div>
             <div class="acts">
               <button class="btn ghost" data-act="music-refresh">重新检测</button>
@@ -232,8 +232,32 @@
               </div>
             </div>
             <div class="setcard">
+              <div class="sc-head"><b>音乐来源</b><em id="music-mode-note">系统播放器</em></div>
+              <div class="srow2 oneline">
+                <div class="lab">音乐卡控制谁<small>系统播放器＝接管正在运行的 QQ音乐 / 网易云音乐；内置播放器＝直接放本机文件，不依赖其它软件</small></div>
+                <div class="right"><div class="seg" id="musicmodeseg"></div></div>
+              </div>
+            </div>
+            <div class="setcard" id="music-bind-card">
               <div class="sc-head"><b>播放器绑定</b><em id="music-mode">自动匹配</em></div>
               <div id="music-list"></div>
+            </div>
+            <div id="music-local" hidden>
+              <div class="setcard">
+                <div class="sc-head"><b>音乐文件夹</b><em id="music-folder-note">—</em></div>
+                <div id="music-folders"></div>
+              </div>
+              <div class="setcard">
+                <div class="sc-head"><b>音量</b><em id="music-volume-note">80%</em></div>
+                <div class="srow2 oneline">
+                  <div class="lab">内置播放器音量<small>只影响本机文件播放，不改系统音量</small></div>
+                  <div class="right"><input type="range" id="music-volume" min="0" max="100" step="1" value="80" aria-label="内置播放器音量"></div>
+                </div>
+              </div>
+              <div class="setcard">
+                <div class="sc-head"><b>曲库</b><em id="music-track-note">—</em></div>
+                <div id="music-tracks" class="tracklist"></div>
+              </div>
             </div>
             <div class="setcard">
               <div class="sc-head"><b>歌词匹配</b><em id="lyric-match-note">自动匹配</em></div>
@@ -260,7 +284,7 @@
             </div>
             <div class="hintline">
               <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 7.4v3.4M8 5.2v.2" stroke-linecap="round"/></svg>
-              走 Windows 自带的媒体会话（SMTC）：播放器开着就能被接管，绑定的播放器退出后会临时落回「自动匹配」，回来再自动接上。歌词按歌名与歌手在线匹配，查不到时不显示歌词。
+              系统播放器走 Windows 自带的媒体会话（SMTC）：播放器开着就能被接管，绑定的播放器退出后会临时落回「自动匹配」，回来再自动接上。内置播放器直接读你选的文件夹，支持的格式有 mp3 / flac / wav / ogg / m4a。两种模式的歌词都按歌名与歌手在线匹配，查不到时不显示歌词。
             </div>
           </div>
         </section>

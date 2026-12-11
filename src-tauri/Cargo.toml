@@ -4,11 +4,18 @@ version = "1.11.0"
 description = "Windows 桌面玻璃小组件 + 桌面快捷方式收纳格子"
 authors = ["fy"]
 edition = "2021"
-rust-version = "1.77"
+# rodio 0.23 要 1.87、lofty 0.26 要 1.89；含 local-player 特性时必须 >= 1.89
+rust-version = "1.89"
 
 [lib]
 name = "fy_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = ["local-player"]
+# 内置本地播放器。关掉它（--no-default-features）就不编译 rodio / lofty / walkdir，
+# 退回纯 SMTC 接管，安装包更小。
+local-player = ["dep:rodio", "dep:lofty", "dep:walkdir"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -22,6 +29,17 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 sha2 = "0.10"
+# 本地播放器：rodio 解码+输出、lofty 读标签、walkdir 扫目录。只在 local-player 下编译。
+rodio = { version = "0.23", optional = true, default-features = false, features = [
+  "playback",
+  "mp3",
+  "flac",
+  "wav",
+  "vorbis",
+  "mp4",
+] }
+lofty = { version = "0.26", optional = true, default-features = false }
+walkdir = { version = "3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 auto-launch = "0.6"

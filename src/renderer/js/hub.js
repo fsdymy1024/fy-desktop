@@ -150,6 +150,8 @@ const H = {
   /// 音乐控制页：检测到的播放器会话、最近一帧播放状态
   musicSessions: [],
   music: null,
+  /// 本地曲库：tracks 是后端扫出来的曲目，scanning 时列表可能还是上一轮的
+  musicLibrary: { tracks: [], scanning: false, error: '' },
   /// 歌词候选：null = 正在匹配；[] = 查完没有；对应 key 变了就重新拉
   lyricCandidates: null,
   lyricCandidateKey: ''
@@ -338,6 +340,8 @@ function cfgSig(c) {
     c?.weather_regions,
     c?.launcher_favorites,
     c?.music_source,
+    c?.music_mode,
+    c?.music_folders,
     c?.lyric_now,
     c?.lyric_side,
     c?.lyric_picks
@@ -576,8 +580,25 @@ async function loadMusicPage() {
   } catch (e) {
     H.musicSessions = [];
   }
+  // 本地曲库只在本地模式下才有意义，别给系统模式白拉一次全量列表
+  if (musicLocalMode()) await loadMusicLibrary();
   await loadLyricCandidates();
   renderMusic();
+}
+
+/** 拉一次本地曲库。扫描在后台跑，未扫完时先显示上一轮的结果。 */
+async function loadMusicLibrary() {
+  try {
+    const lib = await invoke('music_library');
+    H.musicLibrary = {
+      tracks: Array.isArray(lib?.tracks) ? lib.tracks : [],
+      scanning: !!lib?.scanning,
+      error: lib?.error || ''
+    };
+  } catch (e) {
+    H.musicLibrary = { tracks: [], scanning: false, error: String(e?.message || e) };
+  }
+  if (H.view === 'music') renderMusic();
 }
 
 function renderMusic() {
@@ -593,6 +614,29 @@ function renderMusic() {
       ? '已显示'
       : '已隐藏';
   }
+  // 来源切换：两个按钮常驻，选中态跟 cfg.music_mode 走
+  const localMode = musicLocalMode();
+  const seg = $('#musicmodeseg');
+  if (seg) {
+    seg.innerHTML = [
+      ['smtc', '系统播放器'],
+      ['local', '内置播放器']
+    ]
+      .map(
+        ([k, label]) =>
+          `<button data-act="music-mode" data-mode="${k}" class="${(k === 'local') === localMode ? 'on' : ''}">${label}</button>`
+      )
+      .join('');
+  }
+  const modeNote = $('#music-mode-note');
+  if (modeNote) modeNote.textContent = localMode ? '内置播放器' : '系统播放器';
+  // 绑定的播放器列表只对 SMTC 有意义；本地模式下换成文件夹 / 音量 / 曲库
+  const bindCard = $('#music-bind-card');
+  if (bindCard) bindCard.hidden = localMode;
+  const localBox = $('#music-local');
+  if (localBox) localBox.hidden = !localMode;
+  if (localMode) renderMusicLocal();
+
   // 颜色输入没有「空」这个状态：未自定义时只放一个占位色，文案说明仍在跟随材质
   const cNow = (H.cfg?.lyric_now || '').toLowerCase();
   const cSide = (H.cfg?.lyric_side || '').toLowerCase();
@@ -643,6 +687,92 @@ function renderMusic() {
   renderLyricCandidates();
 }
 
+/** 当前是否走内置播放器。配置缺失（旧版本配置）按系统播放器算。 */
+function musicLocalMode() {
+  return (H.cfg?.music_mode || 'smtc') === 'local';
+}
+
+/** 本地模式的文件夹 / 音量 / 曲库。曲目行点一下就播那首。 */
+function renderMusicLocal() {
+  const lib = H.musicLibrary || { tracks: [], scanning: false, error: '' };
+  const folders = Array.isArray(H.cfg?.music_folders) ? H.cfg.music_folders : [];
+
+  const fnote = $('#music-folder-note');
+  if (fnote) fnote.textContent = folders.length ? `${folders.length} 个文件夹` : '还没有添加';
+
+  const fbox = $('#music-folders');
+  if (fbox) {
+    const rows = folders.map((f) => {
+      const name = f.split(/[\\/]/).filter(Boolean).pop() || f;
+      return `<div class="all-entry">
+        <span class="dotmark">▸</span>
+        <span class="nm">${esc(name)}<small>${esc(f)}</small></span>
+        <button class="btn sm ghost" data-act="music-folder-del" data-folder="${esc(f)}">移除</button>
+      </div>`;
+    });
+    rows.push(`<div class="all-entry">
+      <span class="dotmark">＋</span>
+      <span class="nm">添加文件夹<small>子文件夹一起扫，mp3 / flac / wav / ogg / m4a 都会收进来</small></span>
+      <button class="btn sm ghost" data-act="music-folder-add">选择…</button>
+    </div>`);
+    rows.push(`<div class="all-entry">
+      <span class="dotmark">↻</span>
+      <span class="nm">重新扫描<small>${lib.scanning ? '正在扫描，稍等一下…' : '新放了文件就点一下'}</small></span>
+      <button class="btn sm ghost" data-act="music-rescan">扫描</button>
+    </div>`);
+    fbox.innerHTML = rows.join('');
+  }
+
+  // 音量：拖动中不要被每秒一次的状态广播改写，只挪 note 文案
+  const vol = Math.round(((H.cfg?.music_volume ?? 0.8) * 100));
+  const volEl = $('#music-volume');
+  if (volEl && document.activeElement !== volEl) volEl.value = String(vol);
+  const vnote = $('#music-volume-note');
+  if (vnote) vnote.textContent = `${volEl && document.activeElement === volEl ? Number(volEl.value) : vol}%`;
+
+  const tracks = Array.isArray(lib.tracks) ? lib.tracks : [];
+  const tnote = $('#music-track-note');
+  if (tnote) {
+    tnote.textContent = lib.error
+      ? '扫描出错'
+      : lib.scanning
+        ? '扫描中…'
+        : tracks.length
+          ? `${tracks.length} 首`
+          : '空';
+  }
+
+  const box = $('#music-tracks');
+  if (!box) return;
+  if (!tracks.length) {
+    box.innerHTML = `<div class="fav-empty">${
+      lib.error
+        ? `扫描失败：${esc(lib.error)}`
+        : folders.length
+          ? '这些文件夹里还没扫到能放的音频文件。'
+          : '先添加一个音乐文件夹，曲库会自动扫出来。'
+    }</div>`;
+    return;
+  }
+  // 列表可能上千首，先渲染前 500 首，剩下的用扫描兜底，避免一次插过多 DOM
+  const LIMIT = 500;
+  const cur = H.music?.source === 'local' ? H.music : null;
+  const rows = tracks.slice(0, LIMIT).map((t, i) => {
+    const on = !!cur && cur.title === t.title && (cur.artist || '') === (t.artist || '');
+    return `<button class="all-entry ${on ? 'on' : ''}" data-act="music-track" data-index="${i}">
+      <span class="dotmark">${on ? '●' : '♪'}</span>
+      <span class="nm">${esc(t.title || '未命名')}<small>${esc([t.artist, t.album].filter(Boolean).join(' · ') || '未知歌手')}</small></span>
+      <span class="tag">${t.dur > 0 ? fmtMs(t.dur) : '—'}</span>
+    </button>`;
+  });
+  if (tracks.length > LIMIT) {
+    rows.push(
+      `<div class="fav-empty">还有 ${tracks.length - LIMIT} 首没列出来，列表太长会影响打开速度。</div>`
+    );
+  }
+  box.innerHTML = rows.join('');
+}
+
 function renderMusicNow() {
   const now = $('#music-now');
   if (!now) return;
@@ -651,7 +781,11 @@ function renderMusicNow() {
   if (!m || !m.title) {
     if (st) st.textContent = '—';
     now.innerHTML = `<div class="fav-empty">${
-      (H.musicSessions || []).length ? '播放器已经连上，按下播放就会有曲目。' : '没有正在播放的曲目。'
+      musicLocalMode()
+        ? '在下面的曲库里点一首就会开始播放。'
+        : (H.musicSessions || []).length
+          ? '播放器已经连上，按下播放就会有曲目。'
+          : '没有正在播放的曲目。'
     }</div>`;
     return;
   }
@@ -765,6 +899,77 @@ async function bindMusicSource(src) {
   } catch (e) {
     toast(`绑定失败：${e?.message || e}`);
   }
+}
+
+/** 切换音乐来源。切到本地时后端会顺手重扫，扫描结果走 music:library 事件。 */
+async function setMusicMode(mode) {
+  const want = mode === 'local' ? 'local' : 'smtc';
+  if (musicLocalMode() === (want === 'local')) return;
+  try {
+    await invoke('set_music_mode', { mode: want });
+    H.cfg.music_mode = want;
+    renderMusic();
+    if (want === 'local') {
+      toast('已切到内置播放器');
+      if (!H.musicLibrary.tracks.length) await loadMusicLibrary();
+    } else {
+      toast('已切回系统播放器');
+    }
+  } catch (e) {
+    toast(`切换失败：${e?.message || e}`);
+  }
+}
+
+async function addMusicFolder() {
+  try {
+    const folders = await invoke('music_add_folder');
+    if (Array.isArray(folders)) H.cfg.music_folders = folders;
+    renderMusic();
+  } catch (e) {
+    toast(`添加文件夹失败：${e?.message || e}`);
+  }
+}
+
+async function removeMusicFolder(folder) {
+  try {
+    await invoke('music_remove_folder', { folder });
+    H.cfg.music_folders = (H.cfg.music_folders || []).filter((f) => f !== folder);
+    // 保留现有曲目，等后端重扫完再整体替换，列表不要在重扫期间空掉
+    H.musicLibrary = { ...H.musicLibrary, scanning: true };
+    renderMusic();
+  } catch (e) {
+    toast(`移除失败：${e?.message || e}`);
+  }
+}
+
+async function rescanMusic() {
+  try {
+    await invoke('music_rescan');
+    H.musicLibrary = { ...H.musicLibrary, scanning: true };
+    renderMusic();
+  } catch (e) {
+    toast(`重新扫描失败：${e?.message || e}`);
+  }
+}
+
+async function playMusicIndex(index) {
+  try {
+    await invoke('music_play_index', { index });
+  } catch (e) {
+    toast(`播放失败：${e?.message || e}`);
+  }
+}
+
+/** 音量拖动只更新文案，松手（change）才落盘，避免拖一次写几十遍配置。 */
+async function commitMusicVolume(percent) {
+  const v = Math.min(100, Math.max(0, Number(percent) || 0)) / 100;
+  try {
+    await invoke('music_set_volume', { volume: v });
+    H.cfg.music_volume = v;
+  } catch (e) {
+    toast(`音量保存失败：${e?.message || e}`);
+  }
+  renderMusic();
 }
 
 /** 空串 = 跟随材质；取色器一动就同时写两种颜色，恢复默认会把两样一起清掉。 */
@@ -1370,8 +1575,18 @@ function bindEvents() {
   $('#btn-check').onclick = () => (H.update?.has_update ? installUpdate() : checkUpdate());
   $('#sys-refresh').onclick = () => loadSystem();
 
+  // 音量滑块：拖动时只改文案，松手（change）才写一次配置
+  document.addEventListener('input', (e) => {
+    const el = e.target.closest?.('#music-volume');
+    if (!el) return;
+    const note = $('#music-volume-note');
+    if (note) note.textContent = `${Math.round(Number(el.value) || 0)}%`;
+  });
+
   // 歌词取色器：拖动过程中不写盘，松手定色（change）才落一次配置
   document.addEventListener('change', (e) => {
+    const vol = e.target.closest?.('#music-volume');
+    if (vol) return commitMusicVolume(vol.value);
     const el = e.target.closest?.('[data-lyric-color]');
     if (!el) return;
     const nowEl = $('[data-lyric-color="now"]');
@@ -1439,6 +1654,11 @@ function bindEvents() {
     if (act === 'add') return setView('gallery');
     if (act === 'music-refresh') return loadMusicPage();
     if (act === 'music-bind') return bindMusicSource(actEl.dataset.src || '');
+    if (act === 'music-mode') return setMusicMode(actEl.dataset.mode || 'smtc');
+    if (act === 'music-folder-add') return addMusicFolder();
+    if (act === 'music-folder-del') return removeMusicFolder(actEl.dataset.folder || '');
+    if (act === 'music-rescan') return rescanMusic();
+    if (act === 'music-track') return playMusicIndex(Number(actEl.dataset.index));
     if (act === 'lyric-pick') return pickLyric(actEl.dataset.id || '');
     if (act === 'lyric-candidates-refresh') return loadLyricCandidates(true);
     if (act === 'lyric-color-reset') return setLyricColors('', '');
@@ -1561,10 +1781,21 @@ function bindEvents() {
     if (lyricSongKey(H.music) !== prevKey) loadLyricCandidates();
     const sessions = Array.isArray(H.musicSessions) ? H.musicSessions : [];
     const missing = !!H.music?.source && !sessions.some((s) => s.id === H.music.source);
-    if ((!sessions.length || missing) && Date.now() - musicPollAt > 3000) {
+    // 本地模式下「会话列表里没有正在放的这一家」是必然的，别为此一直重拉
+    if (!musicLocalMode() && (!sessions.length || missing) && Date.now() - musicPollAt > 3000) {
       musicPollAt = Date.now();
       loadMusicPage();
     }
+  });
+  // 本地曲库：扫描开始/结束各推一次；列表跟着换，正在播的曲目高亮也跟着重算
+  listen('music:library', (e) => {
+    const p = e.payload || {};
+    H.musicLibrary = {
+      tracks: Array.isArray(p.tracks) ? p.tracks : H.musicLibrary.tracks,
+      scanning: !!p.scanning,
+      error: p.error || ''
+    };
+    if (H.view === 'music') renderMusic();
   });
   // 后台搜完候选后补推：只在音乐页、且还是当前这首歌时刷新列表
   listen('music:lyric-candidates', (e) => {

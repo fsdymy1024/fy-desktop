@@ -680,6 +680,63 @@ Chromium 111 / Safari 16.4 起才有这个语法，`CSS.supports` 探测不到�
 「歌词匹配」区列出自动匹配与最多三条候选；选中后把 `LyricCandidate.id` 写进
 `Config::lyric_picks[歌名|歌手]`，桌面卡立刻换正文；点「自动匹配」删掉该键，回到打分第一。
 
+### 4.3.12 内置本地播放器（v1.12）
+
+SMTC 那条链只接管「别人家的播放器」，机器上没装播放器时音乐卡就是一块静态装饰。这里补一个
+只放本地文件的最小播放器，`Config::music_mode` 二选一（`smtc` 默认 / `local`），
+不做第二套卡片，也不做第二个窗口。
+
+**为什么是编译期特性而不是运行时插件**：Tauri 的命令表在编译期注册，插件也不减小安装包；
+独立的 sidecar 进程则要把曲库、进度、歌词、音量全部跨进程同步，复杂度接近翻倍。
+所以播放器就长在本 crate 里，整块挂在 `local-player` 特性下（默认开启）：
+
+```toml
+[features]
+default = ["local-player"]
+local-player = ["dep:rodio", "dep:lofty", "dep:walkdir"]
+```
+
+`--no-default-features` 编出的版本不链接这三个 crate，`music.rs` 照常走 SMTC，
+相关命令返回「本地播放器未编译进来」。代价是 `rust-version` 被抬到 1.89
+（rodio 0.23 要 1.87、lofty 0.26 要 1.89）。
+
+**线程模型**：音频流不是 `Send`，`MixerDeviceSink` 与 `Player` 必须待在创建它们的那条线程里，
+所以 `player.rs` 起一条常驻播放线程独占这两样东西。外部只往 `mpsc` 里投
+`PlayIndex / Toggle / Next / Prev / Seek / Volume / Library / Stop`，状态写回 `Mutex<State>`
+（曲库、当前索引、是否播放、进度、当前曲时长、扫描标记、错误）。命令入口是三条 `OnceLock`：
+`CMD`（发送端）、`APP`（发事件）、`STATE`（共享状态）。
+120ms 一次 `recv_timeout` 顺带做曲末判定：队列空了就自动下一首，最后一首放完停在末尾。
+曲末判定带 400ms 宽限期，刚 `append` 后队列还没被消费时 `empty()` 会短暂为真。
+
+**设备是懒打开的**：线程启动时不开输出流，第一条播放命令进来才 `open_default_sink`；
+开不起来就把原因写进 `STATE.error` 给控制中心显示，不会把线程打死。
+默认走 SMTC 的用户因此不会有一个闲置的输出流占着音频设备。切回系统播放器时发 `Stop`，
+先 `clear()` 掉本地队列，避免两路声音叠在一起。
+
+**时长兜底**：标签里的时长不一定有（自录的 wav/m4a 很常见），`play()` 顺手取一次
+`Decoder::total_duration()` 存进 `STATE.dur`，快照优先用标签时长、没有再用它；
+两边都没有就留 0，卡片按未知处理（进度条不画），而不是拿「当前进度」冒充总长。
+
+**同形快照**是这套设计的关键：`player::snapshot()` 返回的 `MusicSnapshot` 与 SMTC 那条
+字段完全一致（`source = "local"`、`app = "本地音乐"`），`music.rs` 的 `status_loop`
+每拍按模式选来源。于是歌词管线、卡片渲染、进度补齐、频谱可视化全都不用改一行。
+
+**扫码与容错**：`music_folders` 最多 32 个目录，walkdir 递归扫子目录，按路径排序后
+写回 `STATE` 并发 `music:library`（曲目列表 + `scanning`）。扫描永远在独立线程，
+命令和 UI 都不等它。`lofty` 读标题 / 歌手 / 专辑 / 时长，没有标题退回文件名；
+某首解码失败（`Decoder::try_from` 出错）就顺延到下一首，不把播放链卡死。
+曲库不落盘：启动时按需重扫，避免把几千条路径塞进配置文件；控制中心列表只渲染前 500 首。
+
+**配置归一化**（`config::normalize`）：模式白名单之外一律回 `smtc`；文件夹去空白、去重、
+只保留 `is_dir()` 仍成立的目录、截断到 32 个；音量非有限值回 0.8、越界钳到 0..1。
+这样手改配置也不会把播放器带进死状态。
+
+**控制中心联动**：本地模式下隐藏「播放器绑定」，换成音乐文件夹（添加 / 移除 / 重扫）、
+音量滑块与曲库列表；点一首调 `music_play_index`，正在播的高亮靠「标题 + 歌手」比对
+（快照里没有索引，比对足够用且不会因重扫错位）。添加文件夹走 `IFileOpenDialog`
+（`FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM`，独享一条 STA 线程，用户取消不算失败）。
+音量滑块拖动时只改文案，松手（`change`）才写一次配置，避免拖一次写几十遍磁盘。
+
 ### 4.4 分组的格子系统
 
 收纳面板内部是 **6 列**网格（`organizer.js` 的 `COLS`），单元格是**正方形**

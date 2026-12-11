@@ -15,6 +15,8 @@ pub mod http;
 pub mod launcher;
 pub mod monitor;
 pub mod music;
+#[cfg(feature = "local-player")]
+pub mod player;
 pub mod sensors;
 pub mod state;
 pub mod sysinfo;
@@ -168,6 +170,13 @@ pub fn run() {
             commands::set_lyric_colors,
             commands::music_lyric_candidates,
             commands::set_lyric_pick,
+            commands::set_music_mode,
+            commands::music_library,
+            commands::music_add_folder,
+            commands::music_remove_folder,
+            commands::music_rescan,
+            commands::music_play_index,
+            commands::music_set_volume,
         ])
         .setup(|app| {
             // 授权只活到进程退出：上次留下的 perf_admin=true 不能让这次界面
@@ -344,6 +353,8 @@ pub fn run() {
             monitor::spawn(app.handle().clone());
             weather::spawn(app.handle().clone());
             music::spawn(app.handle().clone());
+            #[cfg(feature = "local-player")]
+            player::spawn(app.handle().clone());
             update::spawn_auto_check(app.handle().clone());
             window::spawn_hit_guard(app.handle().clone());
 

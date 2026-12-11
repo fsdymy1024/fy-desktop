@@ -207,15 +207,25 @@ fn status_loop(app: AppHandle) {
             Duration::from_millis(1500)
         };
 
-        drain_actions(&mut manager, &app);
+        let local = local_mode(&app);
 
-        if manager.is_none() {
-            manager = request_manager();
+        // 本地模式不碰 SMTC：控制命令已直接路由到 player，队列里不该有动作
+        if !local {
+            drain_actions(&mut manager, &app);
+            if manager.is_none() {
+                manager = request_manager();
+            }
         }
 
         let prefer = prefer_source(&app);
         let mut snap = MusicSnapshot::default();
-        if let Some(m) = manager.as_ref() {
+        if local {
+            // 产出与 SMTC 同形的快照，交给下面同一套歌词/去重/广播逻辑
+            #[cfg(feature = "local-player")]
+            {
+                snap = crate::player::snapshot().unwrap_or_default();
+            }
+        } else if let Some(m) = manager.as_ref() {
             match read_snapshot(m, &prefer) {
                 Ok(s) => snap = s,
                 Err(e) => {
@@ -448,6 +458,13 @@ fn prefer_source(app: &AppHandle) -> String {
         .unwrap_or_default()
 }
 
+/// 当前是否用内置本地播放器（而不是接管系统里的播放器）。
+pub(crate) fn local_mode(app: &AppHandle) -> bool {
+    app.try_state::<crate::state::AppState>()
+        .map(|s| s.config().music_mode == "local")
+        .unwrap_or(false)
+}
+
 fn enumerate(
     m: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> Result<Vec<GlobalSystemMediaTransportControlsSession>, String> {
@@ -552,7 +569,7 @@ fn app_name(id: &str) -> String {
 }
 
 /// 歌词缓存键：歌名 + 歌手。同名不同歌手（翻唱）靠这个分开
-fn lyric_key(title: &str, artist: &str) -> String {
+pub(crate) fn lyric_key(title: &str, artist: &str) -> String {
     let t = title.trim();
     if t.is_empty() {
         return String::new();

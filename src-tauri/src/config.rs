@@ -274,6 +274,16 @@ pub struct Config {
     /// 删掉某个键 = 这首歌恢复自动匹配。
     #[serde(default)]
     pub lyric_picks: BTreeMap<String, String>,
+    /// 音乐来源模式：`smtc`（默认，接管系统里的播放器）或 `local`（内置播放器放本地文件）。
+    /// 两种模式产出同形的 `music` 快照，卡片不感知来源。
+    #[serde(default = "d_music_mode")]
+    pub music_mode: String,
+    /// 本地播放器的音乐文件夹（绝对路径）。`local` 模式下递归扫描其中的音频文件。
+    #[serde(default)]
+    pub music_folders: Vec<String>,
+    /// 本地播放器音量 0..1。不影响系统音量，只乘在解码输出上。
+    #[serde(default = "d_music_volume")]
+    pub music_volume: f64,
 }
 
 fn d_material() -> String {
@@ -296,6 +306,12 @@ fn d_weather() -> WeatherCfg {
 }
 fn d_launcher_favorites() -> Vec<String> {
     crate::launcher::default_favorites()
+}
+fn d_music_mode() -> String {
+    "smtc".into()
+}
+fn d_music_volume() -> f64 {
+    0.8
 }
 
 /// 收纳面板的宽度（设计像素）：两张中号组件并排 + 一条最小缝隙。
@@ -361,6 +377,9 @@ impl Config {
             lyric_now: String::new(),
             lyric_side: String::new(),
             lyric_picks: BTreeMap::new(),
+            music_mode: d_music_mode(),
+            music_folders: Vec::new(),
+            music_volume: d_music_volume(),
         }
     }
 }
@@ -715,6 +734,39 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
         };
         cfg.lyric_picks.remove(&key);
     }
+
+    // 播放模式只认两个值，其余（含老配置缺字段）一律落回自动接管。
+    // 没编进本地播放器的版本里，「local」也没有意义，直接按自动接管存。
+    cfg.music_mode = match cfg.music_mode.trim().to_ascii_lowercase().as_str() {
+        #[cfg(feature = "local-player")]
+        "local" => "local".into(),
+        _ => "smtc".into(),
+    };
+
+    // 音乐文件夹：去空白、去重、只留绝对存在的目录——曲库扫描每次启动都跑，
+    // 留着已删除的路径只会白扫一遍。上限 32 个，防止脏配置把曲库撑爆。
+    let folders = std::mem::take(&mut cfg.music_folders);
+    let mut seen = std::collections::BTreeSet::new();
+    for raw in folders {
+        let p = raw.trim().chars().take(512).collect::<String>();
+        if p.is_empty() {
+            continue;
+        }
+        let path = std::path::Path::new(&p);
+        if !path.is_dir() || !seen.insert(p.clone()) {
+            continue;
+        }
+        cfg.music_folders.push(p);
+        if cfg.music_folders.len() >= 32 {
+            break;
+        }
+    }
+
+    // 音量是非负数，越界钳到 0..1。
+    if !cfg.music_volume.is_finite() {
+        cfg.music_volume = d_music_volume();
+    }
+    cfg.music_volume = cfg.music_volume.clamp(0.0, 1.0);
 }
 
 #[cfg(test)]
@@ -810,6 +862,49 @@ mod tests {
             c.lyric_picks.get("晴天|周杰伦").map(String::as_str),
             Some("netease:123")
         );
+    }
+
+    #[test]
+    fn music_mode_falls_back_to_smtc_for_unknown_values() {
+        let mut c = sample();
+        #[cfg(feature = "local-player")]
+        {
+            c.music_mode = " LOCAL ".into();
+            normalize(&mut c, 1920.0, 1080.0);
+            assert_eq!(c.music_mode, "local");
+        }
+
+        c.music_mode = "开个播放器".into();
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.music_mode, "smtc", "不认识的值一律回自动接管");
+    }
+
+    #[test]
+    fn music_folders_drop_missing_dirs_and_duplicates() {
+        let mut c = sample();
+        // 拿配置目录自己当存在的目录，避免依赖跑测试时的外部路径
+        let dir = std::env::temp_dir();
+        let existing = dir.to_string_lossy().to_string();
+        c.music_folders = vec![
+            existing.clone(),
+            format!(" {existing} "),
+            String::new(),
+            dir.join("fy-不存在的目录-zzz").to_string_lossy().to_string(),
+        ];
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.music_folders, vec![existing], "只留存在且去重后的绝对目录");
+    }
+
+    #[test]
+    fn music_volume_is_clamped_to_unit_range() {
+        let mut c = sample();
+        c.music_volume = 3.5;
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.music_volume, 1.0);
+
+        c.music_volume = f64::NAN;
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.music_volume, 0.8, "非有限值回默认");
     }
 
     #[test]
