@@ -4082,6 +4082,7 @@ body[data-material="spectrum"] .panel::after {
   border-radius: 6px;
   background: var(--line);
   color: var(--ink2);
+  font-family: inherit;
   font-size: 10px;
   letter-spacing: 0.3px;
   line-height: 20px;
