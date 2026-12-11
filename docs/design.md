@@ -655,6 +655,19 @@ Chromium 111 / Safari 16.4 起才有这个语法，`CSS.supports` 探测不到�
 进度用「快照 + 本地时钟」补齐：SMTC 的位置是播放器周期性汇报的，两拍之间会停住，
 不补的话进度条和歌词每 600ms 顿一下。
 
+**读会话属性不等异步**：`TryGetMediaPropertiesAsync` 返回的是 `IAsyncOperation`，而
+`windows-future` 的 `join()` 是 `WaitForSingleObject(INFINITE)`——只要浏览器或 UWP 播放器
+的媒体属性回调不返回，整条音乐线程就永远停在那一行：卡片停在「未在播放」，
+控制中心的播放器列表也不再刷新（`SESSIONS` 是在循环之后才写的）。现在的读法是
+只取已经完成的结果：没完成时 `GetResults()` 直接报错、不阻塞，歌名先用该会话上一次的
+顶着（`META` 缓存，最多 16 条），下一拍再取；单条会话的 `GetPlaybackInfo()` 失败也不再让
+整份快照失效，用列表里那一轮的播放状态兜底。
+
+**「重新检测」换一个管理器**：`GlobalSystemMediaTransportControlsSessionManager` 是长寿命对象，
+播放器起落多了会变旧，在旧对象上 `GetSessions()` 可能一直返回空列表——表现就是
+「列表里一个播放器都没有」。控制中心的「重新检测」因此先发一个 `Action::Refresh`，
+状态线程收到后把缓存的管理器丢掉、重新 `RequestAsync()` 一个，再枚举。
+
 **歌词**按「歌名 + 歌手」查网易云公开接口（搜索 → LRC），失败再试 QQ音乐，
 都没有就显示「暂无歌词」。现在一次搜索会把两家结果合并、去重、按歌名/歌手贴合度与
 搜索先后打分，取最多三条带 LRC 的候选；请求在独立线程里跑，网络慢不拖住按钮。
@@ -799,6 +812,13 @@ CSS 里得显式 `display: none` 压掉。
 **选文件夹抽成了 `folders.rs`**：`IFileOpenDialog` 那段原来长在 `player.rs` 里，
 但歌词目录在 `--no-default-features` 下也要能选，而 `player.rs` 整个挂在 `local-player` 下。
 于是把「独享 STA 线程 + FOS_PICKFOLDERS + 取消返回空串」抽成公共模块，两处共用一份实现。
+
+**默认目录只铺一次**：新装的机器上曲库与歌词目录都是空的，让用户先去翻文件夹才能听到歌
+没有道理，所以 `load_or_default` 之后跑一次 `seed_music_dirs`：曲库 = `%USERPROFILE%\Music`，
+歌词目录与默认保存目录 = 它下面的 `Lrc`。两条边界都是有意的——`Music` 不存在时
+**既不创建也不采用**（那是用户的目录，没有就不该替他建一个空的），`Lrc` 只在 `Music`
+已经存在时 `create_dir_all` 补一层；铺完把 `music_seeded` 置上，用户之后把它从列表里删掉，
+下次启动不会再自动加回来（否则「移除」这个动作等于没做）。
 
 ### 4.4 分组的格子系统
 
