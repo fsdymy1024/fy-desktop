@@ -1401,6 +1401,17 @@ function adoptConfig(cfg) {
   if (cfg.organizer?.groups) S.cfg.organizer.groups = cfg.organizer.groups;
   if (Array.isArray(cfg.weather_regions)) S.cfg.weather_regions = cfg.weather_regions;
   if (cfg.weather) S.cfg.weather = cfg.weather;
+  // 音乐设置只有控制中心的命令会改。这里不跟着收下的话，桌面这份副本一直是旧值，
+  // 下一次防抖回传就会把刚加的曲库文件夹、刚切的播放模式盖回去。
+  if (typeof cfg.music_mode === 'string') S.cfg.music_mode = cfg.music_mode;
+  S.cfg.music_source = cfg.music_source || '';
+  if (Array.isArray(cfg.music_folders)) S.cfg.music_folders = cfg.music_folders;
+  if (typeof cfg.music_volume === 'number') S.cfg.music_volume = cfg.music_volume;
+  S.cfg.lyric_now = cfg.lyric_now || '';
+  S.cfg.lyric_side = cfg.lyric_side || '';
+  if (cfg.lyric_picks && typeof cfg.lyric_picks === 'object') {
+    S.cfg.lyric_picks = cfg.lyric_picks;
+  }
 }
 
 /** 后端命令改过配置之后重新拉一份：不然前端手里还是旧的，

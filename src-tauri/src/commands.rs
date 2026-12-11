@@ -376,11 +376,32 @@ pub fn ui_ready(app: AppHandle, nav: Option<String>, boots: Option<u32>) {
     }
 }
 
+/// 整份回传被判过期时，把这些**只由后端命令写**的字段以后端为准。
+///
+/// 桌面窗口手里拿的是它上次同步时的快照：控制中心加完音乐文件夹、切成内置播放器、
+/// 改过歌词配色之后，桌面那份还是旧值。直接采纳会把这些改动静默抹掉
+/// （曲库被清空、播放模式跳回系统播放器）。以后新增这类字段时记得同步加进来。
+fn keep_backend_owned(target: &mut Config, cur: &Config) {
+    // 控制中心「收纳文件夹」页与天气地区页只调命令，不整份回传
+    target.organizer.groups = cur.organizer.groups.clone();
+    target.weather = cur.weather.clone();
+    target.weather_regions = cur.weather_regions.clone();
+    target.launcher_favorites = cur.launcher_favorites.clone();
+    // 音乐：绑定、来源、曲库文件夹、音量、歌词配色都只有控制中心会改
+    target.music_source = cur.music_source.clone();
+    target.music_mode = cur.music_mode.clone();
+    target.music_folders = cur.music_folders.clone();
+    target.music_volume = cur.music_volume;
+    target.lyric_now = cur.lyric_now.clone();
+    target.lyric_side = cur.lyric_side.clone();
+    target.lyric_picks = cur.lyric_picks.clone();
+}
+
 /// 前端整份回传配置。返回值是「后端最终采纳的那份」，前端拿它刷新自己的 `rev`。
 ///
 /// 两条写路径（前端整份回传 / 后端命令增量改）同时存在时，靠 `rev` 判断新鲜度：
-/// 版本对不上说明中间有命令改过配置，这时分组、天气与系统入口常用项以后端为准——
-/// 否则一次防抖回传就会把「刚建好的分组」「刚改完的地区」「刚挑好的常用入口」抹掉。
+/// 版本对不上说明中间有命令改过配置，这时分组、天气、系统入口常用项与音乐相关设置
+/// 以后端为准——否则一次防抖回传就会把它们抹掉。
 #[tauri::command]
 pub fn save_config(app: AppHandle, state: State<'_, AppState>, mut config: Config) -> Config {
     let design = *crate::state::lock(&state.design);
@@ -389,18 +410,17 @@ pub fn save_config(app: AppHandle, state: State<'_, AppState>, mut config: Confi
     let stale = {
         let cur = crate::state::lock(&state.cfg);
         if config.rev != cur.rev {
-            config.organizer.groups = cur.organizer.groups.clone();
-            config.weather = cur.weather.clone();
-            config.weather_regions = cur.weather_regions.clone();
-            // 控制中心刚改过常用项时，桌面窗口的旧副本不该把它盖回去
-            config.launcher_favorites = cur.launcher_favorites.clone();
+            keep_backend_owned(&mut config, &cur);
             true
         } else {
             false
         }
     };
     if stale {
-        eprintln!("[config] 回传的 rev 过期（{}），保留后端的分组与天气", config.rev);
+        eprintln!(
+            "[config] 回传的 rev 过期（{}），保留后端的分组 / 天气 / 音乐设置",
+            config.rev
+        );
     }
     let out = state.replace_config(config);
     broadcast_config(&app);
@@ -1484,5 +1504,44 @@ pub fn hwnd_of(win: &tauri::WebviewWindow) -> isize {
     {
         let _ = win;
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 桌面窗口的旧快照（音乐字段还是默认值）被判过期并回传时，不能把控制中心
+    /// 刚改的播放模式 / 曲库文件夹 / 音量 / 歌词配色盖回默认——这正是「切到内置
+    /// 播放器后文件夹被清空」的成因。
+    #[test]
+    fn stale_snapshot_keeps_backend_music_settings() {
+        let mut cur = Config::default_for(1920.0, 1080.0);
+        cur.music_mode = "local".into();
+        cur.music_folders = vec!["D://Music".into()];
+        cur.music_volume = 0.35;
+        cur.music_source = "cloudmusic.exe".into();
+        cur.lyric_now = "#ff0000".into();
+        cur.lyric_side = "#00ff00".into();
+        cur.lyric_picks
+            .insert("晴天|周杰伦".into(), "netease:1".into());
+
+        // 桌面窗口那份：这些字段还停在默认值，rev 也落后
+        let mut stale = Config::default_for(1920.0, 1080.0);
+        stale.music_mode = "smtc".into();
+        stale.rev = cur.rev + 3;
+
+        keep_backend_owned(&mut stale, &cur);
+
+        assert_eq!(stale.music_mode, "local");
+        assert_eq!(stale.music_folders, vec!["D://Music".to_string()]);
+        assert!((stale.music_volume - 0.35).abs() < 1e-9);
+        assert_eq!(stale.music_source, "cloudmusic.exe");
+        assert_eq!(stale.lyric_now, "#ff0000");
+        assert_eq!(stale.lyric_side, "#00ff00");
+        assert_eq!(
+            stale.lyric_picks.get("晴天|周杰伦").map(String::as_str),
+            Some("netease:1")
+        );
     }
 }
