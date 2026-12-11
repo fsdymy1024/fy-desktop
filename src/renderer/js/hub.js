@@ -835,7 +835,7 @@ function renderMusicLocal() {
     const on = !!cur && cur.title === t.title && (cur.artist || '') === (t.artist || '');
     const sub = [t.artist, t.album].filter(Boolean).join(' · ') || (t.locked ? '加密 · 播放时自动解密' : '未知歌手');
     return `<button class="all-entry ${on ? 'on' : ''}" data-act="music-track" data-index="${i}">
-      <span class="dotmark">${on ? '●' : t.locked ? '🔒' : '♪'}</span>
+      <span class="dotmark">${on ? '●' : '♪'}</span>
       <span class="idx">${i + 1}</span>
       <span class="nm">${esc(t.title || '未命名')}<small>${esc(sub)}</small></span>
       <span class="tag">${t.dur > 0 ? fmtMs(t.dur) : '—'}</span>
