@@ -1109,7 +1109,9 @@ export const REGISTRY = {
         title.classList.toggle('dim', !snap?.title);
         artist.textContent = snap?.title
           ? [snap.artist, snap.app].filter(Boolean).join(' · ')
-          : '打开 QQ音乐 / 网易云音乐 即可接管';
+          : ctx?.musicLocal?.()
+            ? '在曲库里点一首就开始播放'
+            : '打开 QQ音乐 / 网易云音乐 即可接管';
         paintButtons();
         paintProgress();
         paintLyric();
