@@ -803,6 +803,8 @@ function renderMusicLocal() {
   const tracks = Array.isArray(lib.tracks) ? lib.tracks : [];
   // QQ 音乐 .mflac/.mgg 这类加密文件也列进来了，播放时后端解密，这里只标个数
   const locked = Number(lib.locked) || 0;
+  // 整个目录都是加密文件时别写成「31 首 · 31 首加密」
+  const lockText = !locked ? '' : locked >= tracks.length ? ' · 全部需解密' : ` · ${locked} 首需解密`;
   const tnote = $('#music-track-note');
   if (tnote) {
     tnote.textContent = lib.note
@@ -812,7 +814,7 @@ function renderMusicLocal() {
         : lib.scanning
           ? '扫描中…'
           : tracks.length
-            ? `${tracks.length} 首${locked ? ` · ${locked} 首加密` : ''}`
+            ? `${tracks.length} 首${lockText}`
             : '空';
   }
 
