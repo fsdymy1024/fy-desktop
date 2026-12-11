@@ -839,7 +839,15 @@ export const REGISTRY = {
         // 16×16 里按视觉重心居中：三角形的重心落在 x≈8，两条竖线对称夹着 x=8
         play: '<path d="M5.5 3.2v9.6l7.8-4.8z"/>',
         pause: '<path d="M5.4 3v10M10.6 3v10" stroke-width="2"/>',
-        repeat: '<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 6.3V5.4A1.9 1.9 0 0 1 6.3 3.5h5.4a1.9 1.9 0 0 1 1.9 1.9v.5"/><path d="M11.6 9.7v.9a1.9 1.9 0 0 1-1.9 1.9H4.3a1.9 1.9 0 0 1-1.9-1.9v-.5"/><path d="m10.6 2.3 1.9 1.6-1.9 1.6"/><path d="m5.4 10.5-1.9 1.6 1.9 1.6"/></g><text x="8" y="9.8" font-size="5.2" text-anchor="middle" fill="currentColor" stroke="none">1</text>'
+        repeat: '<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 6.3V5.4A1.9 1.9 0 0 1 6.3 3.5h5.4a1.9 1.9 0 0 1 1.9 1.9v.5"/><path d="M11.6 9.7v.9a1.9 1.9 0 0 1-1.9 1.9H4.3a1.9 1.9 0 0 1-1.9-1.9v-.5"/><path d="m10.6 2.3 1.9 1.6-1.9 1.6"/><path d="m5.4 10.5-1.9 1.6 1.9 1.6"/></g><text x="8" y="9.8" font-size="5.2" text-anchor="middle" fill="currentColor" stroke="none">1</text>',
+        // 播放列表：三行短横（末行短一截），和「播放顺序」的列表+箭头区分开
+        list: '<path d="M3.2 4.2h9.6M3.2 8h9.6M3.2 11.8h5.6" fill="none" stroke-linecap="round"/>',
+        // 顺序：列表 + 向下箭头（下一位按曲库顺序走）
+        order: '<path d="M2.6 4.2h6.2M2.6 8h6.2M2.6 11.8h3.4" fill="none" stroke-linecap="round"/><path d="M12.4 3.4v7.4M10.4 8.8l2 2 2-2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+        // 随机：两根交叉的箭头
+        shuffle: '<path d="M2.4 4.2h2.2l6 7.6h2.4M2.4 11.8h2.2l2-2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="m11.8 2.4 1.9 1.8-1.9 1.8M11.8 9.8l1.9 1.8-1.9 1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+        // 保存歌词：向下箭头落到一条横线上
+        save: '<path d="M8 2.4v6.6M5.2 6.4 8 9.2l2.8-2.8M2.8 12.6h10.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
       };
       body.innerHTML = `
         <div class="mc">
@@ -856,8 +864,17 @@ export const REGISTRY = {
               <button class="mc-btn" data-act="next" title="下一首" aria-label="下一首">
                 <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.next}</svg>
               </button>
-              <button class="mc-btn repeat" data-act="repeat" title="单曲循环" aria-label="单曲循环" aria-pressed="false">
+              <button class="mc-btn repeat" data-act="repeat" title="单曲循环" aria-label="单曲循环" aria-pressed="false" hidden>
                 <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.repeat}</svg>
+              </button>
+              <button class="mc-btn order" data-act="order" title="播放顺序" aria-label="播放顺序" aria-pressed="false" hidden>
+                <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.order}</svg>
+              </button>
+              <button class="mc-btn playlist" data-act="playlist" title="播放列表" aria-label="播放列表" hidden>
+                <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.list}</svg>
+              </button>
+              <button class="mc-btn save-lyric" data-act="save-lyric" title="保存歌词" aria-label="保存歌词">
+                <svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${icon.save}</svg>
               </button>
               <span class="mc-time num">0:00 / 0:00</span>
             </div>
@@ -885,6 +902,9 @@ export const REGISTRY = {
       const btnNext = body.querySelector('[data-act="next"]');
       const btnPlay = body.querySelector('[data-act="toggle"]');
       const btnRepeat = body.querySelector('[data-act="repeat"]');
+      const btnOrder = body.querySelector('[data-act="order"]');
+      const btnList = body.querySelector('[data-act="playlist"]');
+      const btnSave = body.querySelector('[data-act="save-lyric"]');
       const prog = body.querySelector('.mc-prog');
       const progFill = prog.querySelector('i');
       const time = body.querySelector('.mc-time');
@@ -895,6 +915,7 @@ export const REGISTRY = {
       let lyricId = '';
       let lines = [];
       let repeatOne = false;
+      let orderMode = ctx?.musicOrder?.() === 'shuffle' ? 'shuffle' : 'order';
       let replayArmed = true;
 
       // 歌词是一条向左滚动的带子：高亮窗口固定在中间，只随当前句字数变宽；
@@ -1038,6 +1059,40 @@ export const REGISTRY = {
         body.parentElement?.setAttribute('data-playing', playing ? '1' : '0');
       };
 
+      /** 顺序按钮的图标跟着模式换：三行=按曲库顺序，交叉箭头=随机。 */
+      const paintOrder = () => {
+        const shuffle = orderMode === 'shuffle';
+        btnOrder.innerHTML = `<svg viewBox="0 0 16 16" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round">${
+          shuffle ? icon.shuffle : icon.order
+        }</svg>`;
+        btnOrder.classList.toggle('on', shuffle);
+        btnOrder.setAttribute('aria-pressed', String(shuffle));
+        const label = shuffle ? '播放顺序：随机' : '播放顺序：顺序';
+        btnOrder.title = label;
+        btnOrder.setAttribute('aria-label', label);
+      };
+
+      /**
+       * 按播放模式重算按钮组。系统播放器（SMTC）没有曲库、也轮不到前端定顺序，
+       * 播放列表 / 播放顺序 / 单曲循环三颗键整个不出现；保存歌词两边都留着——
+       * 在线抓到的词同样值得落到本地目录，下次就不用再联网。
+       */
+      const settings = () => {
+        const local = !!ctx?.musicLocal?.();
+        for (const b of [btnRepeat, btnOrder, btnList]) b.hidden = !local;
+        if (!local && repeatOne) {
+          // 按钮藏了就别留着后台偷偷 seek(0)
+          repeatOne = false;
+          replayArmed = true;
+          paintButtons();
+        }
+        orderMode = ctx?.musicOrder?.() === 'shuffle' ? 'shuffle' : 'order';
+        paintOrder();
+        const saveDir = !!ctx?.musicSaveDir?.();
+        btnSave.disabled = !saveDir;
+        btnSave.title = saveDir ? '保存歌词到默认目录' : '保存歌词（先在控制中心加一个歌词目录）';
+      };
+
       const paintAll = () => {
         title.textContent = snap?.title || '未在播放';
         title.classList.toggle('dim', !snap?.title);
@@ -1090,7 +1145,7 @@ export const REGISTRY = {
         }
       }, 250);
 
-      // 点按钮 / 点进度条：除了循环键，其它都只是把动作交给后端
+      // 点按钮 / 点进度条：除了循环键与顺序键，其它都只是把动作交给后端
       body.querySelector('.mc-bar').addEventListener('click', (e) => {
         e.stopPropagation();
         const b = e.target.closest('[data-act]');
@@ -1100,6 +1155,21 @@ export const REGISTRY = {
           repeatOne = !repeatOne;
           replayArmed = true;
           paintButtons();
+          return;
+        }
+        if (act === 'order') {
+          // 先按下再交给后端：配置回传要等一拍，图标不能跟着卡住
+          orderMode = orderMode === 'shuffle' ? 'order' : 'shuffle';
+          paintOrder();
+          ctx?.setMusicOrder?.(orderMode);
+          return;
+        }
+        if (act === 'playlist') {
+          ctx?.musicPlaylist?.();
+          return;
+        }
+        if (act === 'save-lyric') {
+          ctx?.musicSaveLyric?.();
           return;
         }
         ctx?.musicControl?.(act);
@@ -1129,11 +1199,14 @@ export const REGISTRY = {
         paintLyric();
       };
 
+      settings();
+
       return {
         music,
         lyric,
         level,
         seekResult,
+        settings,
         destroy() {
           clearInterval(timer);
           if (raf) cancelAnimationFrame(raf);

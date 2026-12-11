@@ -35,7 +35,9 @@ const S = {
   /// 系统入口清单同样由后端下发，卡片与控制中心共用
   launcherEntries: [],
   /// 最近一帧音乐状态（后端 music 事件 / 启动时 music_snapshot）
-  music: null
+  music: null,
+  /// 内置播放器的曲库（music_library / music:library 事件），播放列表浮层用
+  musicLibrary: []
 };
 
 /* 吸附网格。网格粒度 = 最小缝隙 GAP = 6（widgets.js 导出，和尺寸同源）：
@@ -361,6 +363,27 @@ function buildCard(w) {
           action,
           position: typeof position === 'number' ? Math.max(0, Math.round(position)) : null
         }).catch((err) => toast(`音乐操作失败：${err?.message || err}`)),
+      // 内置播放器：卡片据此决定显示哪几颗键、曲库浮层从哪来
+      musicLocal: () => (S.cfg.music_mode || 'smtc') === 'local',
+      musicOrder: () => S.cfg.music_order || 'order',
+      setMusicOrder: (order) =>
+        invoke('music_set_order', { order }).catch((err) =>
+          toast(`切换播放顺序失败：${err?.message || err}`)
+        ),
+      musicPlaylist: (cw) => {
+        // 再点一次就收起来：这颗键本身也是「关掉列表」的入口
+        const pop = $('#music-pop');
+        if (pop && !pop.hidden) return closeMusicPop();
+        return openMusicPop(cw || w);
+      },
+      musicSaveDir: () => !!(S.cfg.lyric_save_dir || '').trim(),
+      musicSaveLyric: () =>
+        invoke('music_save_lyric')
+          .then((r) => {
+            const name = String(r?.path || '').split(/[\\/]/).pop() || '歌词';
+            toast(r?.created ? `已保存 ${name}` : `已在本地目录：${name}`);
+          })
+          .catch((err) => toast(`保存歌词失败：${err?.message || err}`)),
       openPop: () => openLauncherPop(w)
     });
   } catch (err) {
@@ -1330,6 +1353,8 @@ function updateHit() {
   if (menu && !menu.hidden) push(menu, 24);
   const launcherPop = $('#launcher-pop');
   if (launcherPop && !launcherPop.hidden) push(launcherPop, 8);
+  const musicPop = $('#music-pop');
+  if (musicPop && !musicPop.hidden) push(musicPop, 8);
 
   // 托盘菜单不在这里：#traymenu 已经搬进独立小窗（traypop），
   // 那是另一个窗口，和本窗口的区域裁剪无关。
@@ -1407,11 +1432,14 @@ function adoptConfig(cfg) {
   S.cfg.music_source = cfg.music_source || '';
   if (Array.isArray(cfg.music_folders)) S.cfg.music_folders = cfg.music_folders;
   if (typeof cfg.music_volume === 'number') S.cfg.music_volume = cfg.music_volume;
+  S.cfg.music_order = cfg.music_order === 'shuffle' ? 'shuffle' : 'order';
   S.cfg.lyric_now = cfg.lyric_now || '';
   S.cfg.lyric_side = cfg.lyric_side || '';
   if (cfg.lyric_picks && typeof cfg.lyric_picks === 'object') {
     S.cfg.lyric_picks = cfg.lyric_picks;
   }
+  if (Array.isArray(cfg.lyric_folders)) S.cfg.lyric_folders = cfg.lyric_folders;
+  S.cfg.lyric_save_dir = cfg.lyric_save_dir || '';
 }
 
 /** 后端命令改过配置之后重新拉一份：不然前端手里还是旧的，
@@ -1537,6 +1565,13 @@ function onConfigChanged(cfg) {
   const favBefore = JSON.stringify(prev.launcher_favorites || []);
   const adminBefore = !!prev.perf_admin;
   const adminChanged = adminBefore !== !!cfg.perf_admin;
+  // 音乐三项要么在 adoptConfig 里就地改写、要么就在下面几行写回，
+  // 所以旧的值得在动配置之前先抄下来，否则比对的是同一个对象，永远「没变」
+  const musicBefore = {
+    mode: prev.music_mode || 'smtc',
+    order: prev.music_order || 'order',
+    save: prev.lyric_save_dir || ''
+  };
 
   adoptConfig(cfg);
   if (Array.isArray(cfg.launcher_favorites)) S.cfg.launcher_favorites = cfg.launcher_favorites;
@@ -1585,6 +1620,24 @@ function onConfigChanged(cfg) {
     for (const [id, m] of S.mounted) {
       const w = S.cfg.widgets.find((x) => x.id === id);
       if (w?.kind === 'launcher') m.inst?.setFavorites?.(S.cfg.launcher_favorites || []);
+    }
+  }
+  // 音乐来源 / 播放顺序 / 歌词目录都可能在这里变：让卡片重算该显示哪几颗键
+  const musicTouched =
+    musicBefore.mode !== (S.cfg.music_mode || 'smtc') ||
+    musicBefore.order !== (S.cfg.music_order || 'order') ||
+    musicBefore.save !== (S.cfg.lyric_save_dir || '');
+  if (musicTouched) {
+    for (const [id, m] of S.mounted) {
+      const w = S.cfg.widgets.find((x) => x.id === id);
+      if (w?.kind === 'music') m.inst?.settings?.();
+    }
+    if ((S.cfg.music_mode || 'smtc') === 'local') {
+      // 刚切到内置播放器：顺手把曲库拉一份，打开播放列表不用等
+      if (!S.musicLibrary.length) loadMusicLibrary();
+    } else {
+      // 切回系统播放器：曲库浮层已经没有意义，收起
+      closeMusicPop();
     }
   }
 }
@@ -1879,6 +1932,143 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+/* ---- 内置播放器：曲库浮层 ---- */
+
+/** 曲目时长（毫秒 → m:ss）。 */
+function fmtClock(ms) {
+  const s = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** 打开曲库浮层。先摆位置再拉列表，避免第一帧闪在左上角。 */
+async function openMusicPop(w) {
+  const pop = $('#music-pop');
+  if (!pop) return;
+  hideMenu();
+  closeLauncherPop();
+  pop.dataset.material = w.material || S.cfg.material || 'glass';
+  pop.innerHTML = `<div class="mp-empty">正在读取曲库…</div>`;
+  pop.hidden = false;
+  positionMusicPop(w);
+  pop.onclick = (ev) => {
+    if (ev.target.closest('#mpClose')) return closeMusicPop();
+    const row = ev.target.closest('[data-mpindex]');
+    if (!row) return;
+    const index = Number(row.dataset.mpindex);
+    invoke('music_play_index', { index }).catch((err) =>
+      toast(`播放失败：${err?.message || err}`)
+    );
+  };
+  updateHit();
+  syncMusicPopRect();
+  await loadMusicLibrary();
+  renderMusicPop();
+  positionMusicPop(w); // 列表撑开后高度会变，再校一次
+  updateHit();
+  syncMusicPopRect();
+}
+
+function positionMusicPop(w) {
+  const pop = $('#music-pop');
+  if (!pop) return;
+  const pw = pop.offsetWidth || 320;
+  const ph = pop.offsetHeight || 300;
+  // 优先放在卡片上方；上面放不下再翻到下面
+  let top = w.y - ph - 10;
+  if (top < 8) top = Math.min(w.y + w.h + 10, S.design.h - ph - 8);
+  const left = Math.max(8, Math.min(w.x + w.w - pw, S.design.w - pw - 8));
+  pop.style.left = `${left}px`;
+  pop.style.top = `${Math.max(8, top)}px`;
+}
+
+function renderMusicPop() {
+  const pop = $('#music-pop');
+  if (!pop || pop.hidden) return;
+  const tracks = Array.isArray(S.musicLibrary) ? S.musicLibrary : [];
+  const head = `<div class="mp-head">
+      <div><b>播放列表</b><span>共 ${tracks.length} 首 · 点一首就播</span></div>
+      <button id="mpClose" title="关闭" aria-label="关闭">×</button>
+    </div>`;
+  if (!tracks.length) {
+    pop.innerHTML = `${head}<div class="mp-empty">曲库还是空的。在控制中心「音乐控制 → 音乐文件夹」里加一个目录，扫完就会出现在这里。</div>`;
+    return;
+  }
+  const cur = musicSnapshotLocal();
+  let html = `${head}<div class="mp-list">`;
+  // 上千首一次性插 DOM 会卡：和曲库列表一样只列前 500 首
+  const LIMIT = 500;
+  tracks.slice(0, LIMIT).forEach((t, i) => {
+    const on = !!cur && cur.title === t.title && (cur.artist || '') === (t.artist || '');
+    html += `<button class="mp-row ${on ? 'on' : ''}" data-mpindex="${i}">
+      <span class="mp-no">${i + 1}</span>
+      <span class="mp-meta"><b>${escapeHtml(t.title || '未命名')}</b><em>${escapeHtml(
+        [t.artist, t.album].filter(Boolean).join(' · ') || '未知歌手'
+      )}</em></span>
+      <span class="mp-dur">${t.dur > 0 ? fmtClock(t.dur) : '—'}</span>
+    </button>`;
+  });
+  html += `</div><div class="mp-foot">${
+    tracks.length > LIMIT ? `先列前 ${LIMIT} 首，共 ${tracks.length} 首` : '点一首即播 · 序号与曲库一致'
+  }</div>`;
+  pop.innerHTML = html;
+}
+
+/** 当前快照是不是本地播放器给的（决定列表里哪一行高亮）。 */
+function musicSnapshotLocal() {
+  return S.music && S.music.source === 'local' ? S.music : null;
+}
+
+/** 播放状态每秒都在变：只挪高亮，不重绘整个列表。 */
+function paintMusicPop() {
+  const pop = $('#music-pop');
+  if (!pop || pop.hidden) return;
+  const cur = musicSnapshotLocal();
+  pop.querySelectorAll('[data-mpindex]').forEach((row) => {
+    const t = S.musicLibrary[Number(row.dataset.mpindex)];
+    row.classList.toggle(
+      'on',
+      !!cur && !!t && cur.title === t.title && (cur.artist || '') === (t.artist || '')
+    );
+  });
+}
+
+function syncMusicPopRect() {
+  const pop = $('#music-pop');
+  if (!pop || pop.hidden) return;
+  const r = pop.getBoundingClientRect();
+  const d = dpr();
+  invoke('set_menu_rect', {
+    rect: [r.left * d, r.top * d, r.right * d, r.bottom * d]
+  }).catch(() => {});
+}
+
+function closeMusicPop() {
+  const pop = $('#music-pop');
+  if (!pop || pop.hidden) return;
+  pop.hidden = true;
+  pop.innerHTML = '';
+  pop.onclick = null;
+  // 右键菜单 / 系统入口浮层可能还开着，别把它们的矩形一起清掉
+  const others = $('#menu')?.hidden === false || $('#launcher-pop')?.hidden === false;
+  if (!others) invoke('set_menu_rect', { rect: null }).catch(() => {});
+  updateHit();
+}
+
+/** 拉一次曲库。扫描完成后后端会推 music:library，这里只在需要时主动读。 */
+let musicLibraryBusy = false;
+async function loadMusicLibrary() {
+  if (musicLibraryBusy) return;
+  musicLibraryBusy = true;
+  try {
+    const lib = await invoke('music_library');
+    S.musicLibrary = Array.isArray(lib?.tracks) ? lib.tracks : [];
+  } catch (e) {
+    console.warn('[music] 读取曲库失败', e);
+  } finally {
+    musicLibraryBusy = false;
+  }
+}
+
 /* 桌面层不再有 modal / promptInput / 天气弹层：
  * 天气地区、分组命名、关于、组件库都搬进了控制中心（hub 窗口），
  * 那里有真正的输入焦点，也不用为了一个输入框把整窗鼠标强行接管。 */
@@ -1953,6 +2143,14 @@ function bindGlobalEvents() {
   listen('music', (e) => {
     S.music = e.payload || null;
     for (const m of S.mounted.values()) m.inst?.music?.(S.music);
+    // 曲库浮层开着时只挪高亮，别每秒重绘整份列表
+    paintMusicPop();
+  });
+  // 内置播放器扫完曲库：缓存下来，浮层开着就立刻重画
+  listen('music:library', (e) => {
+    const p = e.payload || {};
+    if (Array.isArray(p.tracks)) S.musicLibrary = p.tracks;
+    if (!$('#music-pop')?.hidden) renderMusicPop();
   });
   listen('music:level', (e) => {
     for (const m of S.mounted.values()) m.inst?.level?.(e.payload);
@@ -2058,10 +2256,11 @@ function bindGlobalEvents() {
   });
 
   listen('menu:outside', () => {
-    // 卡片右键菜单和系统入口浮层共用一个后端矩形槽位：点外面时都该收起。
+    // 卡片右键菜单、系统入口浮层与曲库浮层共用一个后端矩形槽位：点外面时都该收起。
     // 托盘小窗自己也在听这个事件（见 js/traymenu.js）。
     if (!$('#menu').hidden) hideMenu();
     closeLauncherPop();
+    closeMusicPop();
   }).catch(() => {});
 
   document.addEventListener('keydown', (e) => {
