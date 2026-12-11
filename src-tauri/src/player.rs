@@ -374,6 +374,11 @@ fn engine_loop(rx: Receiver<Cmd>) {
                     current = None;
                     playing = false;
                 }
+                // 刚启动 / 刚切到内置播放器：定位到上次播的那首，播放键接着往下走。
+                // 只在没在放的时候做，重扫曲库不该把正在放的歌挪走。
+                if current.is_none() {
+                    current = last_index(&tracks);
+                }
             }
             Ok(Cmd::Stop) => {
                 if let Some(e) = &engine {
@@ -432,6 +437,32 @@ fn engine_loop(rx: Receiver<Cmd>) {
     }
 }
 
+/// 上次播到的那首在曲库里的位置。按路径找而不是记下标：曲库增删文件后
+/// 下标会整体错位，路径至少不会指到别人身上。文件不在曲库里就返回 `None`。
+fn last_index(tracks: &[Track]) -> Option<usize> {
+    let app = APP.get()?;
+    let st = app.try_state::<crate::state::AppState>()?;
+    let want = st.config().music_last_path;
+    if want.is_empty() {
+        return None;
+    }
+    tracks.iter().position(|t| t.path == want)
+}
+
+/// 记住这次播的是哪首，下次启动接着这一首。每条只写一次配置，切歌才落盘。
+fn remember_track(path: &str) {
+    let Some(app) = APP.get() else { return };
+    let Some(state) = app.try_state::<crate::state::AppState>() else {
+        return;
+    };
+    if state.config().music_last_path == path {
+        return;
+    }
+    state.with_config(|c| c.music_last_path = path.to_string());
+    // 桌面窗口手里是整份配置的副本，不广播的话它下次保存会把这条旧值盖回去
+    crate::commands::broadcast_config(app);
+}
+
 /// 播放第 i 首。解码失败就顺延到下一首，避免坏文件卡死整条链。
 fn play(
     player: &Player,
@@ -465,6 +496,7 @@ fn play(
                 if let Ok(mut st) = STATE.lock() {
                     st.dur = dur;
                 }
+                remember_track(&tracks[idx].path);
                 return;
             }
             Err(e) => {

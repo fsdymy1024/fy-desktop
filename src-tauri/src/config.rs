@@ -287,6 +287,10 @@ pub struct Config {
     /// 本地播放顺序：`order`（顺序，默认）或 `shuffle`（随机）。
     #[serde(default = "d_music_order")]
     pub music_order: String,
+    /// 内置播放器最后播到的那首（文件绝对路径）。冷启动扫完曲库就定位到它，
+    /// 播放键接着往下走，不必每次从第一首开始；文件不在了就当没记过。
+    #[serde(default)]
+    pub music_last_path: String,
     /// 本地歌词目录（绝对路径）。换歌时先在这些目录里找同名 .lrc，找不到才走在线匹配。
     #[serde(default)]
     pub lyric_folders: Vec<String>,
@@ -397,6 +401,7 @@ impl Config {
             music_folders: Vec::new(),
             music_volume: d_music_volume(),
             music_order: d_music_order(),
+            music_last_path: String::new(),
             lyric_folders: Vec::new(),
             lyric_save_dir: String::new(),
             music_seeded: false,
@@ -823,6 +828,9 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
         "shuffle" => "shuffle".into(),
         _ => d_music_order(),
     };
+
+    // 上次播到的那首：只是个定位线索，截长度即可；文件不在了由播放线程自己忽略。
+    cfg.music_last_path = cfg.music_last_path.trim().chars().take(520).collect();
 
     // 歌词目录：同上，上限 16 个（歌词查找是每次换歌的线性匹配，不宜太多）
     prune_dirs(&mut cfg.lyric_folders, 16);

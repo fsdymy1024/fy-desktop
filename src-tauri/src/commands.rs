@@ -340,7 +340,7 @@ pub fn hub_action(app: AppHandle, action: serde_json::Value) {
 
 /// 把后端当前配置推给所有窗口。控制中心靠它刷新列表与选中态，
 /// 桌面窗口靠它同步「开机自启 / 自动更新 / 天气地区 / 分组」这些后端改过的字段。
-fn broadcast_config(app: &AppHandle) {
+pub(crate) fn broadcast_config(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         let _ = app.emit("config:changed", state.config());
     }
@@ -387,11 +387,13 @@ fn keep_backend_owned(target: &mut Config, cur: &Config) {
     target.weather = cur.weather.clone();
     target.weather_regions = cur.weather_regions.clone();
     target.launcher_favorites = cur.launcher_favorites.clone();
-    // 音乐：绑定、来源、曲库文件夹、音量、歌词配色都只有控制中心会改
+    // 音乐：绑定、来源、曲库文件夹、音量、上次播到的那首都只有控制中心
+    // （或播放线程自己）会改，桌面那份回传的旧值一律不要
     target.music_source = cur.music_source.clone();
     target.music_mode = cur.music_mode.clone();
     target.music_folders = cur.music_folders.clone();
     target.music_volume = cur.music_volume;
+    target.music_last_path = cur.music_last_path.clone();
     target.lyric_now = cur.lyric_now.clone();
     target.lyric_side = cur.lyric_side.clone();
     target.lyric_picks = cur.lyric_picks.clone();

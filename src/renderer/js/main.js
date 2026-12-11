@@ -1438,6 +1438,7 @@ function adoptConfig(cfg) {
   if (Array.isArray(cfg.music_folders)) S.cfg.music_folders = cfg.music_folders;
   if (typeof cfg.music_volume === 'number') S.cfg.music_volume = cfg.music_volume;
   S.cfg.music_order = cfg.music_order === 'shuffle' ? 'shuffle' : 'order';
+  S.cfg.music_last_path = cfg.music_last_path || '';
   S.cfg.lyric_now = cfg.lyric_now || '';
   S.cfg.lyric_side = cfg.lyric_side || '';
   if (cfg.lyric_picks && typeof cfg.lyric_picks === 'object') {
