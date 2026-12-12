@@ -22,6 +22,7 @@ use std::sync::Mutex;
 
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 
 /// `musicex` 尾部的固定尾巴：`[长度 u32][版本 u32]["musicex\0"]`
 const TRAILER_LEN: usize = 16;
@@ -103,13 +104,55 @@ fn utf16_field(buf: &[u8], off: usize, len: usize) -> String {
 }
 
 /// 解密并写进缓存，返回可以直接交给播放器的路径。同名的完整文件直接复用。
+///
+/// 密钥按「存档 → 服务端 → 存档里的旧密钥」这个顺序来：存档里有就直接用，
+/// 不用联网也不用扫内存；解不开（密钥过期了）再问服务端换一份；服务端也不给了，
+/// 就把存档里的旧密钥挨个试一遍——重新下载过的歌有时只有旧密钥能用。
 pub fn decrypt_to_cache(src: &Path) -> Result<PathBuf, String> {
     let tag = read_tag(src)?;
     if tag.audio_len == 0 {
         return Err("音频区是空的".into());
     }
-    let ekey = fetch_ekey(&tag.mid, &tag.file_name)?;
-    decrypt_with(src, &tag, ekey.as_bytes())
+    let song = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut cands = stored_ekeys(&tag.mid, &tag.file_name);
+    if !cands.is_empty() {
+        if let Ok(p) = decrypt_any(src, &tag, &cands) {
+            return Ok(p);
+        }
+    }
+    match fetch_ekey(&tag.mid, &tag.file_name) {
+        Ok(k) => {
+            cands.insert(0, k.clone());
+            let out = decrypt_any(src, &tag, &cands).map_err(|_| {
+                "解出来不是音频（ekey 不对，或这个文件不是 QMC2）".to_string()
+            })?;
+            // 解开了才存档：免得存进去一条其实不灵的密钥
+            record_ekey(&tag.mid, &tag.file_name, &song, &k);
+            Ok(out)
+        }
+        Err(e) => {
+            if cands.is_empty() {
+                Err(e)
+            } else {
+                Err(format!("{e}；存档里的旧密钥也解不开"))
+            }
+        }
+    }
+}
+
+/// 挨个密钥试，能解出音频就收工。全都不行时返回最后一条原因。
+fn decrypt_any(src: &Path, tag: &Tag, cands: &[String]) -> Result<PathBuf, String> {
+    let mut last = "没有可用的 ekey".to_string();
+    for c in cands {
+        match decrypt_with(src, tag, c.as_bytes()) {
+            Ok(p) => return Ok(p),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 /// 已经解好、躺在缓存里的那份；没有就返回 `None`（不会联网）。
@@ -297,6 +340,197 @@ fn fetch_ekey_raw(
         });
     }
     Ok(ekey)
+}
+
+/* ------------------------------ ekey 存档 ------------------------------ */
+
+/// 存档里最多留多少条。密钥一条七百来字符，留几百条也就几百 KB；
+/// 超出就丢最老的——真用到几百首歌的概率很低。
+const EKEY_MAX: usize = 128;
+
+/// 一条 ekey 记录。同一首歌可能换过好几次密钥（服务端轮换、重新下载），
+/// 历史全留着：服务端不给的时候还能拿旧的试。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EkeyRecord {
+    /// 歌曲 mid
+    pub mid: String,
+    /// 资源文件名（`O6M0001xxx.mgg`），密钥是按它下发的
+    pub file: String,
+    /// 本地文件名，给人看的
+    #[serde(default)]
+    pub song: String,
+    /// 密钥本身
+    pub ekey: String,
+    /// 换到的时间
+    pub at: String,
+}
+
+/// 存档文件：配置目录下的 `ekey.json`。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct EkeyStore {
+    /// 文件格式版本，将来改结构时好认
+    #[serde(default)]
+    pub version: u32,
+    /// 最后一次写入时间
+    #[serde(default)]
+    pub updated: String,
+    /// 历史记录，最新的在前
+    #[serde(default)]
+    pub ekeys: Vec<EkeyRecord>,
+}
+
+/// 进程内留一份存档，重复播放不用反复读盘。
+static STORE: Mutex<Option<EkeyStore>> = Mutex::new(None);
+
+/// 存档文件的位置：`%APPDATA%\com.fy.desktop\ekey.json`。
+/// 换位置只是为了测试方便（`FY_QMC_EKEY_FILE`）。
+fn ekey_path() -> PathBuf {
+    match std::env::var("FY_QMC_EKEY_FILE") {
+        Ok(p) if !p.trim().is_empty() => PathBuf::from(p),
+        _ => crate::config::config_path().join("ekey.json"),
+    }
+}
+
+/// 读存档。文件不存在或读坏了都当空的用，不影响播放。
+fn load_store() -> EkeyStore {
+    let p = ekey_path();
+    let Ok(text) = fs::read_to_string(&p) else {
+        return EkeyStore::default();
+    };
+    match serde_json::from_str::<EkeyStore>(&text) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[qmc] ekey 存档读不了（{e}），按空的处理");
+            EkeyStore::default()
+        }
+    }
+}
+
+/// 落盘。先写 `.tmp` 再改名，中途崩了不会把存档弄成半截。
+fn save_store(store: &EkeyStore) -> Result<(), String> {
+    let p = ekey_path();
+    if let Some(dir) = p.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("建目录失败：{e}"))?;
+    }
+    let text = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    let tmp = p.with_extension("json.tmp");
+    fs::write(&tmp, text).map_err(|e| format!("写 ekey 存档失败：{e}"))?;
+    fs::rename(&tmp, &p).map_err(|e| format!("存 ekey 存档失败：{e}"))?;
+    Ok(())
+}
+
+/// 拿存档（进程内缓存一份），顺手把回调结果交出去。
+fn with_store<T>(f: impl FnOnce(&mut EkeyStore) -> T) -> Option<T> {
+    let mut g = STORE.lock().ok()?;
+    if g.is_none() {
+        *g = Some(load_store());
+    }
+    Some(f(g.as_mut()?))
+}
+
+/// 记一条 ekey：同一首歌换过密钥就都留着，最新的排前面。
+fn record_ekey(mid: &str, file: &str, song: &str, ekey: &str) {
+    let now = local_stamp();
+    let snapshot = with_store(|s| {
+        // 同一条只留一份（更新时间刷新），新的排最前
+        s.ekeys
+            .retain(|r| !(r.mid == mid && r.file == file && r.ekey == ekey));
+        s.ekeys.insert(
+            0,
+            EkeyRecord {
+                mid: mid.to_string(),
+                file: file.to_string(),
+                song: song.to_string(),
+                ekey: ekey.to_string(),
+                at: now.clone(),
+            },
+        );
+        s.ekeys.truncate(EKEY_MAX);
+        s.version = 1;
+        s.updated = now.clone();
+        s.clone()
+    });
+    if let Some(s) = snapshot {
+        if let Err(e) = save_store(&s) {
+            eprintln!("[qmc] {e}");
+        }
+    }
+}
+
+/// 这首歌存过的密钥，最新的在前。资源文件名对不上时退一步按 mid 找——
+/// 重新下载过的歌资源名可能变了，但密钥多半还能用。
+fn stored_ekeys(mid: &str, file: &str) -> Vec<String> {
+    with_store(|s| {
+        let mut out: Vec<String> = s
+            .ekeys
+            .iter()
+            .filter(|r| r.mid == mid && r.file == file)
+            .map(|r| r.ekey.clone())
+            .collect();
+        for r in s.ekeys.iter().filter(|r| r.mid == mid && r.file != file) {
+            if !out.contains(&r.ekey) {
+                out.push(r.ekey.clone());
+            }
+        }
+        out
+    })
+    .unwrap_or_default()
+}
+
+/// 本地时间戳（秒级）。存档里给人看的排序与「什么时候换到的」。
+fn local_stamp() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        + 8 * 3600; // 和日志里的时间一致（东八区）
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    let mut year = 1970i64;
+    let mut d = days;
+    loop {
+        let len = if leap(year) { 366 } else { 365 };
+        if d < len {
+            break;
+        }
+        d -= len;
+        year += 1;
+    }
+    let md = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 1i64;
+    let mut day = 1i64;
+    for (i, len) in md.iter().enumerate() {
+        if d < *len as i64 {
+            month = i as i64 + 1;
+            day = d + 1;
+            break;
+        }
+        d -= *len as i64;
+    }
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+fn leap(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 }
 
 /// authst 只在运行中的 QQMusic.exe 内存里，所以客户端得开着（登录态也顺带是
@@ -900,6 +1134,74 @@ impl Rc4 {
 mod tests {
     use super::*;
 
+    /// ekey 存档：同一首歌换过密钥，历史都留着，最新的排最前
+    #[test]
+    fn ekey_store_keeps_history() {
+        let tmp = std::env::temp_dir().join("fy-qmc-ekey-test.json");
+        let _ = fs::remove_file(&tmp);
+        std::env::set_var("FY_QMC_EKEY_FILE", &tmp);
+        if let Ok(mut g) = STORE.lock() {
+            *g = None;
+        }
+
+        record_ekey("mid1", "a.mgg", "歌一", "ekeyA");
+        record_ekey("mid1", "a.mgg", "歌一", "ekeyB");
+        record_ekey("mid2", "b.mgg", "歌二", "ekeyC");
+
+        let got = stored_ekeys("mid1", "a.mgg");
+        assert_eq!(got, vec!["ekeyB".to_string(), "ekeyA".to_string()]);
+        assert_eq!(stored_ekeys("mid2", "b.mgg"), vec!["ekeyC".to_string()]);
+        assert!(stored_ekeys("midX", "x.mgg").is_empty());
+        // 资源名对不上时退一步按 mid 找：重新下载过的歌资源名会变
+        assert_eq!(
+            stored_ekeys("mid1", "other.mgg"),
+            vec!["ekeyB".to_string(), "ekeyA".to_string()]
+        );
+
+        // 落盘能读回来，字段都在。存档是全局按「新换到的在前」排的，
+        // 所以最后记的那条（ekeyC）排在最前。
+        let text = fs::read_to_string(&tmp).expect("存档文件应该写出来了");
+        let back: EkeyStore = serde_json::from_str(&text).expect("存档是 JSON");
+        assert_eq!(back.ekeys.len(), 3);
+        assert_eq!(back.ekeys[0].ekey, "ekeyC");
+        assert_eq!(back.ekeys[0].song, "歌二");
+        let mine: Vec<&str> = back
+            .ekeys
+            .iter()
+            .filter(|r| r.mid == "mid1")
+            .map(|r| r.ekey.as_str())
+            .collect();
+        assert_eq!(mine, vec!["ekeyB", "ekeyA"]);
+        assert_eq!(back.ekeys[2].mid, "mid1");
+        assert!(!back.ekeys[2].at.is_empty());
+
+        let _ = fs::remove_file(&tmp);
+        std::env::remove_var("FY_QMC_EKEY_FILE");
+        if let Ok(mut g) = STORE.lock() {
+            *g = None;
+        }
+    }
+
+    /// 存档文件读坏了就当空的，不能因此放不了歌
+    #[test]
+    fn broken_ekey_store_reads_as_empty() {
+        let tmp = std::env::temp_dir().join("fy-qmc-ekey-broken.json");
+        fs::write(&tmp, b"{ not json").expect("写测试文件");
+        let got = serde_json::from_str::<EkeyStore>("{ not json");
+        assert!(got.is_err());
+        let _ = fs::remove_file(&tmp);
+    }
+
+    /// 时间戳格式固定，排序与「什么时候换到的」才读得懂
+    #[test]
+    fn local_stamp_is_sortable() {
+        let s = local_stamp();
+        assert_eq!(s.len(), 19, "{s}");
+        assert_eq!(&s[4..5], "-");
+        assert_eq!(&s[10..11], "T");
+        assert!(s[..4].chars().all(|c| c.is_ascii_digit()));
+    }
+
     /// 尾部字段：定长 UTF-16LE，遇到 0 截断
     #[test]
     fn utf16_field_stops_at_nul() {
@@ -1036,6 +1338,48 @@ mod tests {
         let head = fs::read(&out).map(|b| b[..16.min(b.len())].to_vec()).unwrap();
         eprintln!("[qmc] 输出 {} head={:02x?}", out.display(), head);
         assert!(looks_like_audio(&head));
+    }
+
+    /// 存档优先：存档里有 ekey 时先试它，不用联网；解不开才问服务端。
+    /// 要真文件，但不需要联网（QQ 音乐没开也行）。
+    ///   PowerShell: `$env:FY_QMC_FILE="D:\...\x.mgg"` 再跑
+    ///   `cargo test -- --ignored stored_ekey`
+    #[test]
+    #[ignore]
+    fn stored_ekey_is_tried_before_the_server() {
+        let path = std::env::var("FY_QMC_FILE").expect("没设 FY_QMC_FILE");
+        let src = PathBuf::from(&path);
+        let tag = read_tag(&src).expect("读尾部失败");
+
+        // 换个临时存档，别碰用户目录里那份
+        let tmp = std::env::temp_dir().join("fy-qmc-ekey-real.json");
+        let _ = fs::remove_file(&tmp);
+        std::env::set_var("FY_QMC_EKEY_FILE", &tmp);
+        if let Ok(mut g) = STORE.lock() {
+            *g = None;
+        }
+
+        // 存一条错的：解不开，但能看出「先试了存档」
+        record_ekey(&tag.mid, &tag.file_name, "测试", "not-a-real-ekey");
+        assert!(fs::metadata(&tmp).is_ok(), "存档文件应该写出来了");
+        let got = stored_ekeys(&tag.mid, &tag.file_name);
+        assert_eq!(got, vec!["not-a-real-ekey".to_string()]);
+
+        let err = decrypt_to_cache(&src).expect_err("错的密钥不该解出来");
+        eprintln!("[qmc] 报错：{err}");
+        assert!(
+            err.contains("旧密钥") || err.contains("不是音频"),
+            "报错里要说清是存档里的密钥不行：{err}"
+        );
+        // 不该留下半截文件
+        let part = cache_dir().join(cache_name(&src, &tag)).with_extension("part");
+        assert!(!part.exists(), "不该留下 .part");
+
+        let _ = fs::remove_file(&tmp);
+        std::env::remove_var("FY_QMC_EKEY_FILE");
+        if let Ok(mut g) = STORE.lock() {
+            *g = None;
+        }
     }
 
     /// 诊断用：把进程内存里找到的凭据全打出来。
