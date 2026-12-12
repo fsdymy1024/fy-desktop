@@ -24,10 +24,11 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-use windows_future::AsyncStatus;
+use windows_future::{AsyncStatus, IAsyncOperation};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 
@@ -118,6 +119,17 @@ static LYRIC_RELOAD: AtomicBool = AtomicBool::new(false);
 /// 会话的曲目缓存：AUMID → (歌名, 歌手)。媒体属性是异步取回来的，
 /// 还没完成的那一拍先拿它顶着，卡片不会一换歌就闪成「未在播放」。
 static META: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+/// 还没返回的媒体属性请求。属性由对方进程现准备，浏览器常常几百毫秒才给，
+/// 这里只发起、不干等：下一拍再看结果，状态线程照常按 600ms 广播。
+static PROPS: Mutex<Vec<PendingProps>> = Mutex::new(Vec::new());
+
+/// 一条在等的媒体属性请求。超时的单子直接丢掉，下拍重新发起——
+/// 有的会话（网页切歌、标签页关掉）永远不回，不能一直等它。
+struct PendingProps {
+    id: String,
+    at: Instant,
+    op: IAsyncOperation<GlobalSystemMediaTransportControlsSessionMediaProperties>,
+}
 
 /// 歌词缓存上限：一首歌几十行，32 首足够来回切，也不至于常驻太多内存
 const LYRIC_CACHE_MAX: usize = 32;
@@ -470,14 +482,21 @@ fn read_snapshot(
     prefer: &str,
 ) -> Result<MusicSnapshot, String> {
     let list: Vec<GlobalSystemMediaTransportControlsSession> = enumerate(m)?;
+    // 先把这一拍的媒体属性收一遍 / 补发起一遍，再拼行：歌名来自缓存，
+    // 没就绪的会话用上一次读到的顶着
+    let ids: Vec<String> = list
+        .iter()
+        .map(|s| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default())
+        .collect();
+    pump_props(&list, &ids);
+
     let mut rows = Vec::with_capacity(list.len());
-    for s in &list {
-        let id = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+    for (s, id) in list.iter().zip(ids.iter()) {
         let playing = status_of(s) == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-        let (title, artist) = media_props(s, &id);
+        let (title, artist) = meta_of(id);
         rows.push(MusicSession {
-            app: app_name(&id),
-            id,
+            app: app_name(id),
+            id: id.clone(),
             playing,
             title,
             artist,
@@ -563,58 +582,125 @@ fn note_sessions(rows: &[MusicSession]) {
     log_once(&format!("会话 {} 个：{}", rows.len(), names.join("；")));
 }
 
-/// 读一个会话的歌名 / 歌手，等结果但**有上限**。
-///
-/// 以前的 `join()` 是无限等一个事件：只要某个会话的媒体属性回调不返回——浏览器和
-/// UWP 播放器最容易出现——整条音乐线程就卡死在这里，卡片停在「未在播放」，
-/// 播放器列表也不再刷新。改成只取已完成结果后走另一个极端：属性是在对方进程里
-/// 现准备的，几乎不可能在我们 `GetResults` 的那一瞬间就绪，于是歌名一直是空的。
-/// 现在按 2ms 一档轮询状态，最多等 [`PROPS_WAIT`]；超时就先用这个会话上一次
-/// 读到的歌名顶着，下一拍再来。
-const PROPS_WAIT: Duration = Duration::from_millis(30);
+/// 媒体属性这一拍的状态。
+#[derive(Clone, Copy, PartialEq)]
+enum PropState {
+    Ready,
+    /// 出错 / 被取消：这一单作废，下拍重新发起
+    Failed,
+    Waiting,
+}
 
-fn media_props(s: &GlobalSystemMediaTransportControlsSession, id: &str) -> (String, String) {
-    let fallback = || -> (String, String) {
-        META.lock()
-            .ok()
-            .and_then(|g| {
-                g.iter()
-                    .find(|(k, _, _)| k == id)
-                    .map(|(_, t, a)| (t.clone(), a.clone()))
-            })
-            .unwrap_or_default()
-    };
-    let Ok(op) = s.TryGetMediaPropertiesAsync() else {
-        return fallback();
-    };
-    let deadline = Instant::now() + PROPS_WAIT;
-    loop {
-        // WinRT 的枚举是「结构体 + 关联常量」，只能比相等，不能写进 match 的模式
-        match op.Status() {
-            Ok(st) if st == AsyncStatus::Completed => break,
-            // 出错 / 被取消就这一拍认了，别为它耗到上限
-            Ok(st) if st == AsyncStatus::Error || st == AsyncStatus::Canceled => return fallback(),
-            _ => {}
-        }
-        if Instant::now() >= deadline {
-            return fallback();
-        }
-        std::thread::sleep(Duration::from_millis(2));
+/// 发起时先当场等一小会儿：本地播放器的属性几毫秒就有，卡片的歌名不必等到下一拍。
+/// 超过 [`PROPS_WAIT`] 就先把请求挂着，交给下一拍收——浏览器往往要几百毫秒，
+/// 干等会把整条音乐线程（连着卡片、按钮、歌词）一起拖住。
+const PROPS_WAIT: Duration = Duration::from_millis(30);
+/// 一单最多等这么久。网页切歌、标签页关掉时对方可能永远不回，
+/// 到期就丢掉重新发起，不至于这个会话再也读不到歌名。
+const PROPS_GIVEUP: Duration = Duration::from_secs(5);
+
+fn prop_state(
+    op: &IAsyncOperation<GlobalSystemMediaTransportControlsSessionMediaProperties>,
+) -> PropState {
+    // WinRT 的枚举是「结构体 + 关联常量」，只能比相等，不能写进 match 的模式
+    match op.Status() {
+        Ok(st) if st == AsyncStatus::Completed => PropState::Ready,
+        Ok(st) if st == AsyncStatus::Error || st == AsyncStatus::Canceled => PropState::Failed,
+        _ => PropState::Waiting,
     }
-    let Ok(p) = op.GetResults() else {
-        return fallback();
-    };
+}
+
+fn meta_of(id: &str) -> (String, String) {
+    META.lock()
+        .ok()
+        .and_then(|g| {
+            g.iter()
+                .find(|(k, _, _)| k == id)
+                .map(|(_, t, a)| (t.clone(), a.clone()))
+        })
+        .unwrap_or_default()
+}
+
+fn meta_store(id: &str, title: String, artist: String) {
+    if let Ok(mut g) = META.lock() {
+        g.retain(|(k, _, _)| k != id);
+        g.insert(0, (id.to_string(), title, artist));
+        g.truncate(16);
+    }
+}
+
+/// 把一条已经就绪的请求读成歌名 / 歌手。空标题不算数（网页有时只给歌手）。
+fn take_props(
+    id: &str,
+    op: &IAsyncOperation<GlobalSystemMediaTransportControlsSessionMediaProperties>,
+) {
+    let Ok(p) = op.GetResults() else { return };
     let title = p.Title().map(|h| h.to_string()).unwrap_or_default();
     let artist = p.Artist().map(|h| h.to_string()).unwrap_or_default();
     if title.is_empty() && artist.is_empty() {
-        return fallback();
+        return;
     }
-    if let Ok(mut g) = META.lock() {
-        g.retain(|(k, _, _)| k != id);
-        g.insert(0, (id.to_string(), title.clone(), artist.clone()));
-        g.truncate(16);
+    meta_store(id, title, artist);
+}
+
+/// 一拍的媒体属性维护：先收已经回来的，再给还没结果的会话补发一次。
+///
+/// v1.11 之前是 `join()` 无限等，浏览器能读到歌名，但某个会话不回调就把整条线程冻住；
+/// 2.0 改成只等 30ms，线程是不卡了，可浏览器常常超过这 30ms，歌名于是长期为空——
+/// 卡片看着像「没匹配到浏览器」。现在两条路都留着：30ms 内回来的当场用，
+/// 回来慢的挂在 [`PROPS`] 里，下一拍继续收。
+fn pump_props(list: &[GlobalSystemMediaTransportControlsSession], ids: &[String]) {
+    // 1. 收单。锁里只查状态、取结果，绝不 sleep；停了的会话与超时的单子直接丢掉。
+    let mut done: Vec<(String, IAsyncOperation<GlobalSystemMediaTransportControlsSessionMediaProperties>)> =
+        Vec::new();
+    if let Ok(mut g) = PROPS.lock() {
+        g.retain(|p| p.at.elapsed() < PROPS_GIVEUP && ids.iter().any(|i| i == &p.id));
+        let mut i = 0;
+        while i < g.len() {
+            match prop_state(&g[i].op) {
+                PropState::Waiting => i += 1,
+                state => {
+                    let p = g.remove(i);
+                    if state == PropState::Ready {
+                        done.push((p.id, p.op));
+                    }
+                }
+            }
+        }
     }
-    (title, artist)
+    for (id, op) in &done {
+        take_props(id, op);
+    }
+
+    // 2. 还没有结果的会话补一单
+    for (s, id) in list.iter().zip(ids.iter()) {
+        let already = PROPS.lock().map(|g| g.iter().any(|p| &p.id == id)).unwrap_or(false);
+        if already {
+            continue;
+        }
+        let Ok(op) = s.TryGetMediaPropertiesAsync() else { continue };
+        let deadline = Instant::now() + PROPS_WAIT;
+        loop {
+            match prop_state(&op) {
+                PropState::Ready => {
+                    take_props(id, &op);
+                    break;
+                }
+                PropState::Failed => break,
+                PropState::Waiting if Instant::now() >= deadline => {
+                    if let Ok(mut g) = PROPS.lock() {
+                        g.push(PendingProps {
+                            id: id.clone(),
+                            at: Instant::now(),
+                            op,
+                        });
+                    }
+                    break;
+                }
+                PropState::Waiting => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    }
 }
 
 /// 只按「谁在放、是不是音乐播放器」挑一个会话，供播放控制用。
@@ -1672,5 +1758,36 @@ mod tests {
             exact > candidate_score("晴天", "周杰伦", &later),
             "同名同歌手时搜索靠前的候选优先"
         );
+    }
+
+    /// 诊断用：连读几拍，把枚举到的会话和媒体属性打出来，排查「某家浏览器不认识」。
+    ///   `cargo test -- --ignored --nocapture dumps_sessions`
+    /// 第一拍读不到歌名、第二拍才有的，就是这次改成「异步收起」的那种慢会话。
+    #[test]
+    #[ignore]
+    fn dumps_sessions() {
+        unsafe {
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let m = request_manager().expect("拿不到会话管理器");
+        for round in 0..3 {
+            let snap = read_snapshot(&m, "").expect("读快照失败");
+            let rows = sessions();
+            eprintln!(
+                "[round {round}] 会话 {} 个，选中 {}({}) 「{}」",
+                rows.len(),
+                snap.app,
+                snap.source,
+                snap.title
+            );
+            for r in &rows {
+                eprintln!(
+                    "  - {}（{}）playing={} title={:?} artist={:?}",
+                    r.app, r.id, r.playing, r.title, r.artist
+                );
+            }
+            std::thread::sleep(Duration::from_millis(700));
+        }
     }
 }

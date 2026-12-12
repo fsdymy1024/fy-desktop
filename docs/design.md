@@ -661,14 +661,21 @@ Chromium 111 / Safari 16.4 起才有这个语法，`CSS.supports` 探测不到�
 进度用「快照 + 本地时钟」补齐：SMTC 的位置是播放器周期性汇报的，两拍之间会停住，
 不补的话进度条和歌词每 600ms 顿一下。
 
-**读会话属性有上限地等**：`TryGetMediaPropertiesAsync` 返回的是 `IAsyncOperation`，而
-`windows-future` 的 `join()` 是 `WaitForSingleObject(INFINITE)`——只要浏览器或 UWP 播放器
+**读会话属性：先发起，下一拍收**。`TryGetMediaPropertiesAsync` 返回的是 `IAsyncOperation`，
+而 `windows-future` 的 `join()` 是 `WaitForSingleObject(INFINITE)`——只要浏览器或 UWP 播放器
 的媒体属性回调不返回，整条音乐线程就永远停在那一行：卡片停在「未在播放」，
-控制中心的播放器列表也不再刷新（`SESSIONS` 是在循环之后才写的）。但只取「已经完成」的
-结果又是另一个极端：属性是在对方进程里现准备的，`GetResults()` 那一瞬间几乎总是还没好，
-于是歌名一直是空的——浏览器的表现最明显。现在按 2ms 一档轮询 `Status()`，最多等 30ms；
-超时就用这个会话上一次读到的歌名（`META` 缓存，最多 16 条）顶着，下一拍再来。
-单条会话的 `GetPlaybackInfo()` 失败也不再让整份快照失效，用列表里那一轮的播放状态兜底。
+控制中心的播放器列表也不再刷新（`SESSIONS` 是在循环之后才写的）。只取「已经完成」的结果
+又是另一个极端：属性在对方进程里现准备，`GetResults()` 那一瞬间几乎总是还没好。
+2.0 折中成「轮询 30ms」——线程不卡了，可浏览器经常比这更慢，歌名于是长期为空，
+看起来就像「没匹配到浏览器」。
+
+现在两边都不赌：发起后当场等最多 30ms（本地播放器几毫秒就有，卡片不用等下一拍），
+没回来就把 `IAsyncOperation` 挂进 `PROPS`，**下一拍再收**——不阻塞线程，慢会话也不会丢。
+一单最多等 5 秒（网页切歌、标签页关掉时对方可能永远不回），到期丢掉重新发起。
+歌名统一从 `META` 缓存读（最多 16 条），所以某一拍没读到也不会闪成「未在播放」。
+单条会话的 `GetPlaybackInfo()` 失败同样不让整份快照失效，用列表里那一轮的播放状态兜底。
+排查时跑 `cargo test -- --ignored --nocapture dumps_sessions`，它连读三拍、把每个会话的
+歌名与媒体属性打出来：第一拍空、第二拍才有的，就是这种慢会话。
 
 **「重新检测」换一个管理器**：`GlobalSystemMediaTransportControlsSessionManager` 是长寿命对象，
 播放器起落多了会变旧，在旧对象上 `GetSessions()` 可能一直返回空列表——表现就是
