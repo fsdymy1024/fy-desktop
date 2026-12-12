@@ -2412,6 +2412,12 @@ body[data-mat="spectrum"] .dlg {
   text-overflow: ellipsis;
 }
 
+/* 曲库里的文件路径：比歌手 / 专辑再淡一档，鼠标悬停看完整路径 */
+.all-entry .nm small.path {
+  font-size: 8px;
+  opacity: 0.72;
+}
+
 .all-entry .tag {
   font-size: 9px;
   color: var(--ink3);
