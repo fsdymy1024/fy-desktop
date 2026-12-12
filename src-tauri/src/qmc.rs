@@ -1161,6 +1161,7 @@ mod tests {
         // 落盘能读回来，字段都在。存档是全局按「新换到的在前」排的，
         // 所以最后记的那条（ekeyC）排在最前。
         let text = fs::read_to_string(&tmp).expect("存档文件应该写出来了");
+        eprintln!("[qmc] 存档长这样：\n{text}");
         let back: EkeyStore = serde_json::from_str(&text).expect("存档是 JSON");
         assert_eq!(back.ekeys.len(), 3);
         assert_eq!(back.ekeys[0].ekey, "ekeyC");
