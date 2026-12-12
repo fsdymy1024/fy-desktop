@@ -65,6 +65,8 @@ pub struct MusicSnapshot {
     pub artist: String,
     pub album: String,
     pub playing: bool,
+    /// 这一路是浏览器（网页里放的歌）：歌词不联网匹配，区域里显示一句固定说明
+    pub browser: bool,
     /// 当前进度与总长（毫秒）
     pub pos: i64,
     pub dur: i64,
@@ -312,35 +314,44 @@ fn status_loop(app: AppHandle) {
         // 换歌：命中缓存直接带上，否则先空着并起一个后台请求。歌词只推这一次，
         // 之后每拍的 `music` 事件里正文是空的，别让几十行歌词跟着 600ms 心跳反复搬。
         let lyric_id = snap.lyric_id.clone();
-        // 快照每拍都是从零拼的，来源每拍都得重新问一次（缓存命中时也算数）
-        let picked = pick_of(&app, &lyric_id);
-        snap.lyric_src = if picked.is_empty() { local_name(&lyric_id) } else { String::new() };
         let mut with_lyric = false;
-        // 歌词目录改过：强制把当前这首歌当成「换歌」重新解析一遍
-        if LYRIC_RELOAD.swap(false, Ordering::SeqCst) {
+        if snap.browser {
+            // 网页里放的歌不匹配歌词：歌名多是标签页标题、歌手常常没有，搜出来也是别人的词。
+            // 清掉歌名键，切回音乐播放器时不会命中一份不相干的缓存；歌词区由前端按
+            // `browser` 显示一句固定说明。
             last_lyric_id.clear();
-        }
-        if lyric_id != last_lyric_id {
-            last_lyric_id = lyric_id.clone();
-            with_lyric = true;
-            snap.lyric = lyric_cached(&lyric_id).unwrap_or_default();
-            if snap.lyric.is_empty() && !lyric_id.is_empty() {
-                // 手动选过在线那份就按用户的选择来，本地目录里有同名文件也先让开；
-                // 没选过才先看本地目录，命中就不联网，没命中再走在线匹配。
-                if picked.is_empty() {
-                    if let Some((path, lines)) = crate::lrc_dir::find(&snap.title, &snap.artist) {
-                        lyric_store(&lyric_id, lines.clone());
-                        local_mark(&lyric_id, path);
-                        snap.lyric = lines;
+            snap.lyric_src.clear();
+            snap.lyric.clear();
+        } else {
+            // 快照每拍都是从零拼的，来源每拍都得重新问一次（缓存命中时也算数）
+            let picked = pick_of(&app, &lyric_id);
+            snap.lyric_src = if picked.is_empty() { local_name(&lyric_id) } else { String::new() };
+            // 歌词目录改过：强制把当前这首歌当成「换歌」重新解析一遍
+            if LYRIC_RELOAD.swap(false, Ordering::SeqCst) {
+                last_lyric_id.clear();
+            }
+            if lyric_id != last_lyric_id {
+                last_lyric_id = lyric_id.clone();
+                with_lyric = true;
+                snap.lyric = lyric_cached(&lyric_id).unwrap_or_default();
+                if snap.lyric.is_empty() && !lyric_id.is_empty() {
+                    // 手动选过在线那份就按用户的选择来，本地目录里有同名文件也先让开；
+                    // 没选过才先看本地目录，命中就不联网，没命中再走在线匹配。
+                    if picked.is_empty() {
+                        if let Some((path, lines)) = crate::lrc_dir::find(&snap.title, &snap.artist) {
+                            lyric_store(&lyric_id, lines.clone());
+                            local_mark(&lyric_id, path);
+                            snap.lyric = lines;
+                        }
                     }
-                }
-                if snap.lyric.is_empty() {
-                    fetch_lyric(
-                        app.clone(),
-                        lyric_id.clone(),
-                        snap.title.clone(),
-                        snap.artist.clone(),
-                    );
+                    if snap.lyric.is_empty() {
+                        fetch_lyric(
+                            app.clone(),
+                            lyric_id.clone(),
+                            snap.title.clone(),
+                            snap.artist.clone(),
+                        );
+                    }
                 }
             }
         }
@@ -547,6 +558,7 @@ fn read_snapshot(
         artist: row.artist.clone(),
         album: String::new(),
         playing,
+        browser: is_browser(&row.id),
         pos,
         dur,
         prev,
@@ -806,6 +818,17 @@ fn is_music_app(id: &str) -> bool {
     ]
     .iter()
     .any(|k| id.contains(k))
+}
+
+/// 「这是浏览器」：网页里放的歌不给歌词。
+///
+/// 网页音频报上来的歌名常常是标签页标题（`歌名_哔哩哔哩`、`歌名 - YouTube`），
+/// 歌手还常常是空的，拿去搜歌词只会配到别人的版本，不如把话说清楚。
+fn is_browser(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    ["msedge", "chrome", "firefox", "brave", "vivaldi", "opera"]
+        .iter()
+        .any(|k| id.contains(k))
 }
 
 /// AUMID / 可执行文件路径 → 用户认得出来的名字。
@@ -1675,6 +1698,46 @@ mod tests {
             },
         ];
         assert_eq!(choose(&rows, ""), Some(1));
+    }
+
+    /// 浏览器在放、音乐播放器停着时，自动匹配要选中浏览器
+    #[test]
+    fn auto_pick_takes_the_playing_browser() {
+        let rows = vec![
+            MusicSession {
+                id: "QQMusic.exe".into(),
+                app: "QQ音乐".into(),
+                playing: false,
+                title: String::new(),
+                artist: String::new(),
+            },
+            MusicSession {
+                id: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe".into(),
+                app: "Edge 浏览器".into(),
+                playing: true,
+                title: "晴天".into(),
+                artist: "周杰伦".into(),
+            },
+        ];
+        assert_eq!(choose(&rows, ""), Some(1));
+    }
+
+    #[test]
+    fn browsers_are_told_apart_from_music_players() {
+        for id in [
+            "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+            "firefox.exe",
+            "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+            "MSEdge",
+        ] {
+            assert!(is_browser(id), "{id} 应该认成浏览器");
+        }
+        for id in ["QQMusic.exe", "cloudmusic.exe", "spotify.exe", "local"] {
+            assert!(!is_browser(id), "{id} 不是浏览器");
+        }
+        // 浏览器不该被当成音乐播放器加分
+        assert!(!is_music_app("C:\\Program Files\\Google\\Chrome\\chrome.exe"));
     }
 
     #[test]

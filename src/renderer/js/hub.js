@@ -984,6 +984,13 @@ async function loadLyricCandidates(force = false) {
     renderLyricCandidates();
     return;
   }
+  // 浏览器里放的歌不匹配歌词（后端也停了这条链），别白跑一次联网搜索
+  if (H.music?.browser) {
+    H.lyricCandidates = [];
+    H.lyricCandidateKey = key;
+    renderLyricCandidates();
+    return;
+  }
   if (!force && H.lyricCandidateKey === key && H.lyricCandidates !== null) return;
   H.lyricCandidateKey = key;
   H.lyricCandidates = null;
@@ -1017,6 +1024,15 @@ function renderLyricCandidates() {
   const pick = key ? (H.cfg?.lyric_picks?.[key] || '') : '';
   // 现在到底在用哪一份：本地目录命中的文件优先于「手动 / 自动」
   const local = key ? String(H.music?.lyric_src || '') : '';
+  // 浏览器里放的歌不匹配歌词：后端连本地 .lrc 与在线都跳过了，这里也只说一句
+  if (key && H.music?.browser) {
+    if (note) {
+      note.textContent = '浏览器播放';
+      note.title = '网页报上来的歌名多是标签页标题、歌手常常是空的，拿去搜容易配到别人的版本';
+    }
+    box.innerHTML = `<div class="fav-empty">浏览器里播放的歌不匹配歌词：网页报上来的歌名多是标签页标题、歌手常常是空的，搜出来容易是别人的版本。需要歌词就用音乐播放器，或把文件放进内置曲库。</div>`;
+    return;
+  }
   if (note) {
     note.textContent = local ? '本地歌词' : pick ? '已手动选择' : '自动匹配';
     note.title = local

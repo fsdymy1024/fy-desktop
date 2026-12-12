@@ -1013,7 +1013,15 @@ export const REGISTRY = {
         let next = '';
         if (snap) {
           if (!lines.length) {
-            cur = snap.title ? (snap.playing ? '正在找歌词…' : '暂无歌词') : '';
+            // 浏览器里放的歌不给歌词（后端也停了匹配），说一句固定的话，
+            // 别一直挂着「正在找歌词…」让人以为还在搜
+            cur = snap.title
+              ? snap.browser
+                ? '浏览器播放 · 不匹配歌词'
+                : snap.playing
+                  ? '正在找歌词…'
+                  : '暂无歌词'
+              : '';
           } else {
             const at = lyricAt(posNow());
             const i = at < 0 ? 0 : at;
@@ -1075,6 +1083,21 @@ export const REGISTRY = {
       };
 
       /**
+       * 保存歌词键：没配歌词目录、或者这一路压根没有歌词（浏览器）时不可点。
+       * 两种条件都要看，所以单独算一次，配置变了和换歌时都调它。
+       */
+      const paintSave = () => {
+        const dir = !!ctx?.musicSaveDir?.();
+        const browser = !!snap?.browser;
+        btnSave.disabled = !dir || browser;
+        btnSave.title = browser
+          ? '浏览器里放的歌没有歌词可保存'
+          : dir
+            ? '保存歌词到默认目录'
+            : '保存歌词（先在控制中心加一个歌词目录）';
+      };
+
+      /**
        * 按播放模式重算按钮组。系统播放器（SMTC）没有曲库、也轮不到前端定顺序，
        * 播放列表 / 播放顺序 / 单曲循环三颗键整个不出现；保存歌词两边都留着——
        * 在线抓到的词同样值得落到本地目录，下次就不用再联网。
@@ -1099,9 +1122,7 @@ export const REGISTRY = {
           : '当前接管系统播放器，点一下切到内置播放器';
         btnSrc.title = srcTip;
         btnSrc.setAttribute('aria-label', srcTip);
-        const saveDir = !!ctx?.musicSaveDir?.();
-        btnSave.disabled = !saveDir;
-        btnSave.title = saveDir ? '保存歌词到默认目录' : '保存歌词（先在控制中心加一个歌词目录）';
+        paintSave();
       };
 
       const paintAll = () => {
@@ -1114,6 +1135,7 @@ export const REGISTRY = {
             : '打开 QQ音乐 / 网易云音乐 即可接管';
         paintButtons();
         paintProgress();
+        paintSave();
         paintLyric();
       };
 

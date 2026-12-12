@@ -204,6 +204,8 @@ pub fn snapshot() -> Option<MusicSnapshot> {
         artist: t.artist.clone(),
         album: t.album.clone(),
         playing: st.playing,
+        // 本地曲库不是网页，歌词照常匹配
+        browser: false,
         pos: st.pos,
         // 标签里没写时长的曲目退回解码器报的时长；都没有就留 0，卡片按未知处理
         dur: if t.dur > 0 { t.dur } else { st.dur },
