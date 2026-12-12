@@ -2391,7 +2391,8 @@ body[data-mat="spectrum"] .dlg {
 .all-entry .idx {
   width: 26px;
   flex: 0 0 26px;
-  text-align: right;
+  /* 序号靠左：数字不再紧贴歌名，中间留出空当 */
+  text-align: left;
   font-size: 9.5px;
   color: var(--ink3);
   font-variant-numeric: tabular-nums;
@@ -2403,6 +2404,40 @@ body[data-mat="spectrum"] .dlg {
   font-size: 10.5px;
 }
 
+/* 歌名与所在目录同一行：歌名占定宽一列，目录接在后面，
+   各行的目录左边缘就对得上，比每行各自跟在歌名后面整齐 */
+.all-entry .nm .row1 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.all-entry .nm .row1 .t {
+  flex: 0 0 46%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.all-entry .nm .row1 .dir {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 8px;
+  color: var(--ink3);
+  opacity: 0.72;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 曲库行：时长标签定宽，各行歌名列一样宽，目录才会成列对齐 */
+.all-entry.lib-track .tag {
+  flex: 0 0 38px;
+  text-align: right;
+}
+
 .all-entry .nm small {
   display: block;
   font-size: 8.5px;
@@ -2410,12 +2445,6 @@ body[data-mat="spectrum"] .dlg {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* 曲库里的文件路径：比歌手 / 专辑再淡一档，鼠标悬停看完整路径 */
-.all-entry .nm small.path {
-  font-size: 8px;
-  opacity: 0.72;
 }
 
 .all-entry .tag {

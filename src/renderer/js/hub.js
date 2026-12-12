@@ -762,6 +762,28 @@ function musicLocalMode() {
   return (H.cfg?.music_mode || 'smtc') === 'local';
 }
 
+/** 文件所在的目录：去掉最后一段文件名。没有目录就返回空串。 */
+function dirOf(p) {
+  const s = String(p || '');
+  const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+  return i > 0 ? s.slice(0, i) : '';
+}
+
+/** 目录太长时只留最后两级（…\音乐\VipSongsDownload）：前面的盘符、用户名没人看，
+ *  末尾这两级才是认地方的关键。 */
+function shortDir(d) {
+  const s = String(d || '');
+  if (s.length <= 26) return s;
+  const parts = s.split(/[\\/]/).filter(Boolean);
+  if (parts.length >= 2) {
+    const two = `…\\${parts.slice(-2).join('\\')}`;
+    if (two.length <= 26) return two;
+  }
+  const last = parts[parts.length - 1] || s;
+  const one = `…\\${last}`;
+  return one.length <= 26 ? one : `…${s.slice(-25)}`;
+}
+
 /** 本地模式的文件夹 / 音量 / 曲库。曲目行点一下就播那首。 */
 function renderMusicLocal() {
   const lib = H.musicLibrary || { tracks: [], scanning: false, error: '' };
@@ -836,14 +858,14 @@ function renderMusicLocal() {
   const rows = tracks.slice(0, LIMIT).map((t, i) => {
     const on = !!cur && cur.title === t.title && (cur.artist || '') === (t.artist || '');
     const sub = [t.artist, t.album].filter(Boolean).join(' · ') || (t.locked ? '加密 · 播放时自动解密' : '未知歌手');
-    // 歌曲在磁盘上的位置：同名歌多的时候靠它分清是哪一份
-    const path = t.path || '';
-    return `<button class="all-entry ${on ? 'on' : ''}" data-act="music-track" data-index="${i}">
+    // 只写所在目录，不写全路径：全路径太长，反而看不清是哪一份
+    const dir = dirOf(t.path || '');
+    return `<button class="all-entry lib-track ${on ? 'on' : ''}" data-act="music-track" data-index="${i}">
       <span class="dotmark">${on ? '●' : '♪'}</span>
       <span class="idx">${i + 1}</span>
-      <span class="nm">${esc(t.title || '未命名')}<small>${esc(sub)}</small>${
-        path ? `<small class="path" title="${esc(path)}">${esc(path)}</small>` : ''
-      }</span>
+      <span class="nm"><span class="row1"><span class="t">${esc(t.title || '未命名')}</span>${
+        dir ? `<span class="dir" title="${esc(dir)}">${esc(shortDir(dir))}</span>` : ''
+      }</span><small>${esc(sub)}</small></span>
       <span class="tag">${t.dur > 0 ? fmtMs(t.dur) : '—'}</span>
     </button>`;
   });
