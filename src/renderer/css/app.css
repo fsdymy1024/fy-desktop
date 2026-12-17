@@ -1712,10 +1712,13 @@ body[data-glass="1"] .surface::before {
 
 .panel > .body {
   padding: 0;
+  height: auto;
+  flex: 1 1 auto;
   min-height: 0;
 }
 
 .org-head {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1727,6 +1730,29 @@ body[data-glass="1"] .surface::before {
   font-size: 12.5px;
   font-weight: 650;
   letter-spacing: 0.2px;
+}
+
+/* 标题栏时间：跟在「N 组 · M 项」后面、留一小段空隙；秒用 <small> 降一档字号
+   （比例与时钟组件一致，随字号缩放），关掉秒时只留 HH:MM，时间起点不动 */
+.org-time {
+  flex: 0 0 auto;
+  margin-left: 10px;
+  display: inline-flex;
+  align-items: baseline;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink2);
+  letter-spacing: 0.3px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.org-time small {
+  margin-left: 1px;
+  font-size: 0.75em;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink3);
 }
 
 .org-sub {
@@ -1874,7 +1900,7 @@ body[data-edit="1"] .org-tools,
 
 .cells {
   display: grid;
-  grid-template-columns: repeat(var(--cols, 6), minmax(0, 1fr));
+  grid-template-columns: repeat(var(--cols, 7), minmax(0, 1fr));
   gap: 4px;
 }
 
@@ -1885,12 +1911,12 @@ body[data-edit="1"] .org-tools,
   align-items: center;
   justify-content: center;
   gap: 2px;
-  /* 正方形格子：宽度由列宽决定，高度跟着长回来。
-     面板被拖到很窄时 1:1 会把图标+两行字挤爆，所以给个下限顶上。 */
+  /* 正方形格子：每排 7 格、约 53px 见方。
+     面板宽度固定，所以 46px 下限只在极端窄屏兜底，不破坏 1:1。 */
   aspect-ratio: 1 / 1;
-  min-height: 54px;
-  padding: 4px 2px;
-  border-radius: 8px;
+  min-height: 44px;
+  padding: 3px 2px;
+  border-radius: 7px;
   background: rgba(255, 255, 255, 0.16);
   border: 1px solid rgba(255, 255, 255, 0.22);
   cursor: pointer;
@@ -1913,9 +1939,9 @@ body[data-edit="1"] .org-tools,
 }
 
 .cell .ic {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -1923,8 +1949,8 @@ body[data-edit="1"] .org-tools,
 }
 
 .cell .ic img {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   object-fit: contain;
   display: block;
   image-rendering: -webkit-optimize-contrast;
@@ -1935,8 +1961,8 @@ body[data-edit="1"] .org-tools,
   height: 100%;
   display: grid;
   place-items: center;
-  border-radius: 6px;
-  font-size: 9px;
+  border-radius: 5px;
+  font-size: 8px;
   font-weight: 700;
   color: #fff;
   letter-spacing: -0.2px;
@@ -1944,7 +1970,7 @@ body[data-edit="1"] .org-tools,
 
 /* 只给一行：格子里塞两行字会把正方形撑变形，长名字直接省略号 */
 .cell .lb {
-  font-size: 8px;
+  font-size: 7.5px;
   line-height: 1.2;
   color: var(--ink2);
   text-align: center;
@@ -1979,7 +2005,7 @@ body[data-labels="0"] .cell .lb {
 }
 
 .cell.empty .ic {
-  border-radius: 6px;
+  border-radius: 5px;
   background: rgba(255, 255, 255, 0.06);
 }
 
@@ -1991,12 +2017,59 @@ body[data-labels="0"] .cell .lb {
 .org-foot {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   margin-top: 8px;
   padding-top: 9px;
   border-top: 1px solid var(--line);
   font-size: 9.5px;
   color: var(--ink3);
+}
+
+.org-foot .pbtn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* 底端网络上下行：跟「一键整理」同一行，直接沿用游戏性能指标列的排版
+   （色点 + 名称 + 量程，曲线铺满下半区、数值叠在左上）；高度和字号比指标卡收小 */
+.org-net {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 36px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.org-net .pf-item {
+  padding: 3px 8px 1px;
+  border-left-color: var(--line);
+}
+
+.org-net .pf-item:first-child {
+  border-left: 0;
+}
+
+.org-net .pf-head {
+  font-size: 8px;
+}
+
+.org-net .pf-cap {
+  font-size: 7.5px;
+}
+
+.org-net .pf-dot {
+  width: 4px;
+  height: 4px;
+}
+
+.org-net .pf-v b {
+  font-size: 12px;
+  text-shadow: var(--halo, none);
+}
+
+.org-net .pf-v small {
+  font-size: 7.5px;
+  text-shadow: var(--halo, none);
 }
 
 .org-foot b {
@@ -2070,28 +2143,8 @@ body[data-edit="1"] .panel:active {
   cursor: grabbing;
 }
 
-/* 收纳面板右下角的缩放把手。卡片不再有把手（尺寸改成三档预设），
-   但面板的宽高仍是自由的，所以这段要留着。 */
-.grip {
-  position: absolute;
-  right: 2px;
-  bottom: 2px;
-  width: 16px;
-  height: 16px;
-  z-index: 5;
-  display: block;
-  cursor: nwse-resize;
-  border-radius: 5px;
-  background-image: linear-gradient(
-    135deg,
-    transparent 45%,
-    rgba(26, 22, 19, 0.32) 45%,
-    rgba(26, 22, 19, 0.32) 55%,
-    transparent 55%
-  );
-  background-size: 6px 6px;
-  background-position: 4px 4px;
-}
+/* 收纳面板宽度固定为 426、高度随内容自适应（不可拖拽改尺寸），
+   右下角不再有缩放把手。 */
 
 #editbar {
   position: absolute;

@@ -313,9 +313,9 @@ fn d_music_order() -> String {
 /// 收纳面板的宽度（设计像素）：两张中号组件并排 + 一条最小缝隙。
 ///
 /// 2 × 210 + 6 = 426。和卡片共用同一套网格，面板左右边缘才能和卡片边缘落在
-/// 同一条线上。格子是正方形、每排 6 个（organizer.js 的 COLS）：426 扣掉左右
-/// 内边距、边线与 5 道 4px 间隙，每个格子仍有 62px 见方——和旧版每排 7 个时
-/// 一样大，图标与标签都不用缩小。
+/// 同一条线上。v2.4 起面板宽度固定为 426、高度随内容自适应，不再允许拖拽改尺寸；
+/// 宽度不变的前提下每排改为 7 个正方形格子（organizer.js 的 COLS），
+/// 格子约 53px 见方，图标、圆角与标签按比例缩小，风格比例保持不变。
 pub const ORG_W: f64 = 2.0 * MW + GRID;
 
 impl Config {
@@ -728,16 +728,13 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
     }
 
     let o = &mut cfg.organizer;
-    // 宽度上限 = 两张中号 + 一条缝：换屏/换缩放后也不会超出这套网格。
-    // 320 是下限，拖角只能把面板收窄，不能撑宽。
-    o.w = clamp_num(o.w, 320.0, ORG_W, ORG_W).round();
-    o.h = if o.h > 0.0 {
-        clamp_num(o.h, 260.0, dh.max(260.0), 0.0).round()
-    } else {
-        0.0
-    };
+    // 宽度固定为两张中号 + 一条缝，不再接受拖拽改宽度；高度始终由内容决定
+    // （h 字段只为兼容老配置保留，统一归零），全部收起时不留多余空白。
+    o.w = ORG_W;
+    o.h = 0.0;
     o.x = clamp_num(o.x, 0.0, (dw - o.w).max(0.0), 0.0).round();
-    let oh = if o.h > 0.0 { o.h.min(dh) } else { dh * 0.5 };
+    // 自动高度按半屏预留位置估算：面板渲染后会再按实际内容高度与屏幕可视区收紧
+    let oh = dh * 0.5;
     o.y = clamp_num(o.y, 0.0, (dh - oh).max(0.0), 0.0).round();
     // 收纳根：去掉首尾空白 → 不接受相对路径/`..` → 已存在但不是目录（盘符被拔掉、
     // 或被改成同名文件）就退回默认桌面，避免每次启动都对着一个死路径建目录失败
@@ -1269,11 +1266,17 @@ mod tests {
     }
 
     #[test]
-    fn normalize_clamps_organizer_width_to_org_w() {
+    fn normalize_forces_organizer_width_and_auto_height() {
         let mut c = sample();
         c.organizer.w = 999.0;
+        c.organizer.h = 500.0;
         normalize(&mut c, 1920.0, 1080.0);
-        assert_eq!(c.organizer.w, ORG_W);
+        assert_eq!(c.organizer.w, ORG_W, "宽度固定不可修改");
+        assert_eq!(c.organizer.h, 0.0, "高度改为随内容自适应");
         assert!(c.organizer.x + c.organizer.w <= 1920.0);
+
+        c.organizer.w = 320.0;
+        normalize(&mut c, 1920.0, 1080.0);
+        assert_eq!(c.organizer.w, ORG_W, "收窄同样会被拉回固定宽度");
     }
 }

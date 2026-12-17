@@ -7,7 +7,7 @@
 
 import { invoke, invokeRetry, listen, emitTo } from './bridge.js';
 import { REGISTRY, setShowSeconds, SIZE_LABEL, dimsOf, perfDims, GAP, MW, launcherSvg } from './widgets.js';
-import { renderOrganizer, groupAtPoint, resetLoose, clearIconCache } from './organizer.js';
+import { renderOrganizer, groupAtPoint, resetLoose, clearIconCache, paintOrganizerClock, paintOrganizerNet } from './organizer.js';
 import { clamp } from './util.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -223,6 +223,87 @@ const sizesOf = (kind) => REGISTRY[kind]?.sizes || ['m'];
 /** 关掉桌面展示只改 visible，不删配置：指标和坐标都要留住。 */
 const isShown = (w) => !!w && w.visible !== false;
 
+const isOrgShown = () => !!S.cfg?.organizer && S.cfg.organizer.enabled !== false;
+
+/** 桌面可见组件数：可见卡片 + 收纳面板（面板也计入一个组件，最后一个不可移除）。 */
+function desktopComponentCount() {
+  return S.cfg.widgets.filter(isShown).length + (isOrgShown() ? 1 : 0);
+}
+
+/** 两个矩形是否冲突：按统一的 GAP 缝隙判定，不允许重叠也不允许贴得比 GAP 更近。 */
+const rectsClash = (a, b) =>
+  a.x < b.x + b.w + GAP && a.x + a.w + GAP > b.x && a.y < b.y + b.h + GAP && a.y + a.h + GAP > b.y;
+
+/** 收纳面板当前占位（设计像素）。高度取实际渲染高度；未渲染时退回到可用高度，宁可保守。 */
+function orgBox() {
+  const o = S.cfg?.organizer;
+  if (!o || o.enabled === false) return null;
+  const el = $('#organizer');
+  const h = el && !el.hidden && el.offsetHeight ? el.offsetHeight : Math.max(ORG_MIN_H, bottomLimit() - o.y);
+  return { id: '__org', x: o.x, y: o.y, w: ORG_W, h };
+}
+
+/** 当前桌面上除 exclude 之外所有占位（可见卡片 + 收纳面板）。 */
+function obstacleBoxes(exclude = null) {
+  const boxes = [];
+  const org = orgBox();
+  if (org && exclude !== '__org') boxes.push(org);
+  for (const w of S.cfg.widgets) {
+    if (!isShown(w) || w.id === exclude) continue;
+    boxes.push({ id: w.id, x: w.x, y: w.y, w: w.w, h: w.h });
+  }
+  return boxes;
+}
+
+function collidesWithAny(box, exclude = null) {
+  const rect = { x: box.x, y: box.y, w: box.w, h: box.h };
+  return obstacleBoxes(exclude).some((b) => rectsClash(rect, b));
+}
+
+/** 在 6px 网格上找离 (preferX, preferY) 最近的空位；limit 可选，默认不越过任务栏上方的底线。 */
+function findNearestFreeSpot(box, preferX, preferY, exclude = null, limit = bottomLimit()) {
+  const bottom = Math.min(S.design.h, limit);
+  const maxX = Math.max(0, Math.floor((S.design.w - box.w) / GRID) * GRID);
+  const maxY = Math.max(0, Math.floor((bottom - box.h) / GRID) * GRID);
+  let best = null;
+  let bestD = Infinity;
+  for (let y = 0; y <= maxY; y += GRID) {
+    for (let x = 0; x <= maxX; x += GRID) {
+      const d = Math.abs(x - preferX) + Math.abs(y - preferY);
+      if (d >= bestD) continue;
+      if (collidesWithAny({ ...box, x, y }, exclude)) continue;
+      bestD = d;
+      best = { x, y };
+    }
+  }
+  return best;
+}
+
+/** 某个卡片的位置/尺寸变化后若与别的组件冲突，就近挪到空位。 */
+function ensureWidgetFree(w) {
+  if (!isShown(w) || !collidesWithAny(w, w.id)) return false;
+  const spot = findNearestFreeSpot(w, w.x, w.y, w.id);
+  if (!spot) return false;
+  w.x = spot.x;
+  w.y = spot.y;
+  return true;
+}
+
+/** 收纳面板展开/显示后若与卡片冲突，把面板就近挪到不冲突的位置。 */
+function resolvePanelOverlap() {
+  const o = S.cfg?.organizer;
+  if (!o || o.enabled === false) return false;
+  const el = $('#organizer');
+  const h = el && !el.hidden && el.offsetHeight ? el.offsetHeight : orgBox()?.h || ORG_MIN_H;
+  const box = { id: '__org', x: o.x, y: o.y, w: ORG_W, h };
+  if (!collidesWithAny(box, '__org')) return false;
+  const spot = findNearestFreeSpot(box, o.x, o.y, '__org', bottomLimit());
+  if (!spot) return false;
+  o.x = spot.x;
+  o.y = spot.y;
+  return true;
+}
+
 /** 实际尺寸：固定尺寸的组件（音乐卡）不看档位，perf 跟指标数走，其余跟档位走。
  *  后端 normalize 用的是同一套算法（config.rs 的 dims_for / perf_dims）。 */
 function dimsForWidget(w, size = w.size || 'm') {
@@ -254,39 +335,37 @@ function normalizeSizes() {
       w.w = nw;
       w.h = nh;
     }
-    // 改成预设尺寸后可能顶出屏幕，拉回来
+    // 改成预设尺寸后可能顶出屏幕，拉回来（底边同样不越过任务栏上方 TASKBAR_GAP 的底线）
     const nx = Math.round(clamp(w.x, 0, Math.max(0, S.design.w - nw)));
-    const ny = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - nh)));
+    const ny = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - nh)));
     w.x = nx;
     w.y = ny;
   }
 
-  // 旧尺寸是手拉出来的，换成 210 宽后会有卡片互相压住几个像素。
-  // 让位规则：横着只差一点点就往右挪（保住同一排），差得多才往下挪——
-  // 列是用户自己排的，随便拆开会前功尽弃。
-  const clash = (a, b) =>
-    a.x < b.x + b.w + GAP && a.x + a.w + GAP > b.x && a.y < b.y + b.h + GAP && a.y + a.h + GAP > b.y;
+  // 旧尺寸或旧位置造成的重叠：仍按原规则让位（横着差一点往右挪，差得多往下挪）。
   const placed = [];
   for (const w of S.cfg.widgets) {
     // 隐藏卡片不占桌面位置：只把自己的坐标规整一下，不参与让位、也不挡别的卡
     if (!isShown(w)) {
       w.x = Math.round(w.x / GRID) * GRID;
-      w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - w.h)) / GRID) * GRID;
+      w.y = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - w.h)) / GRID) * GRID;
       continue;
     }
     let guard = 0;
     while (guard++ < 40) {
-      const hit = placed.find((o) => clash(w, o));
+      const hit = placed.find((o) => rectsClash(w, o));
       if (!hit) break;
       const right = hit.x + hit.w + GAP;
       if (right - w.x <= 3 * GRID && right + w.w <= S.design.w) w.x = right;
       else w.y = hit.y + hit.h + GAP;
     }
     w.x = Math.round(w.x / GRID) * GRID;
-    w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - w.h)) / GRID) * GRID;
+    w.y = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - w.h)) / GRID) * GRID;
     placed.push(w);
   }
 
+  // 卡片与收纳面板的重叠留给面板实际渲染后由 resolvePanelOverlap() 处理：
+  // 启动时面板还没渲染，拿不到真实高度，按满屏估会把面板下方的卡片误挪走。
   // 位置可能被挪过，统一落一次盘（写盘本身有 320ms 防抖）
   save();
 }
@@ -562,7 +641,7 @@ function openCardMenu(el, w, x, y) {
   items.push({ sep: true });
   items.push({
     label: '移除组件',
-    disabled: S.cfg.widgets.length <= 1,
+    disabled: desktopComponentCount() <= 1,
     act: () => removeWidget(w.id)
   });
 
@@ -580,7 +659,9 @@ function setCardSize(el, w, size) {
   w.w = nw;
   w.h = nh;
   w.x = Math.round(clamp(w.x, 0, Math.max(0, S.design.w - nw)));
-  w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - nh)));
+  w.y = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - nh)));
+  // 变大后可能压到邻卡或收纳面板：就近挪到空位，保证组件之间不重叠
+  ensureWidgetFree(w);
 
   place(el, w);
   paintShotVars();
@@ -729,12 +810,29 @@ function startDrag(e, el, w, { stop = true, preventDefault = true } = {}) {
     }
     const { xs, ys } = refLines(w.id);
 
+    const maxY = Math.max(0, bottomLimit() - w.h);
     const nx = clamp(origin.x + dx, 0, S.design.w - w.w);
-    const ny = clamp(origin.y + dy, 0, S.design.h - w.h);
+    const ny = clamp(origin.y + dy, 0, maxY);
     const hitX = snapStart(nx, w.w, xs);
     const hitY = snapStart(ny, w.h, ys);
-    w.x = Math.round(hitX ? clamp(hitX.pos, 0, S.design.w - w.w) : onGrid(nx));
-    w.y = Math.round(hitY ? clamp(hitY.pos, 0, S.design.h - w.h) : onGrid(ny));
+    const wantX = Math.round(hitX ? clamp(hitX.pos, 0, S.design.w - w.w) : onGrid(nx));
+    const wantY = Math.round(hitY ? clamp(hitY.pos, 0, maxY) : onGrid(ny));
+    // 组件之间不能重叠：新位置冲突时先尝试沿单轴滑动，两个方向都冲突就停在上一处合法位置
+    const fits = (x, y) => !collidesWithAny({ x, y, w: w.w, h: w.h }, w.id);
+    let fx = wantX;
+    let fy = wantY;
+    if (!fits(fx, fy)) {
+      if (fits(fx, w.y)) fy = w.y;
+      else if (fits(w.x, fy)) fx = w.x;
+      else {
+        fx = w.x;
+        fy = w.y;
+      }
+    }
+    if (fits(fx, fy)) {
+      w.x = fx;
+      w.y = fy;
+    }
     showGuides(hitX?.line ?? null, hitY?.line ?? null);
     place(el, w);
     // 看门狗只在「停止移动」后计时；一直在拖不该被 30 秒强制结束。
@@ -794,7 +892,10 @@ function addWidget(kind, size, material, opts = {}) {
       old.h = ch;
     }
     if (Array.isArray(opts.temps)) old.perf_temps = opts.temps.slice();
-    if (!opts.hidden) old.visible = true;
+    if (!opts.hidden) {
+      old.visible = true;
+      ensureWidgetFree(old);
+    }
     renderWidgets();
     save();
     if (!opts.hidden) toast(def.fixed ? `已添加「${def.name}」` : `已添加「${def.name}」${SIZE_LABEL[old.size || 'm']}号`);
@@ -809,6 +910,10 @@ function addWidget(kind, size, material, opts = {}) {
     const pad = 4 * GRID;
     const x = Math.round(((S.design.w - w) / 2) / GRID) * GRID;
     spot = { x: Math.max(pad, Math.min(x, S.design.w - w - pad)), y: pad };
+    // 顶部居中位置可能已占用：冲突时退回空位搜索，保证组件之间不重叠
+    if (collidesWithAny({ ...spot, w, h })) {
+      spot = findNearestFreeSpot({ w, h }, spot.x, spot.y) || freeSpot(w, h);
+    }
   } else {
     spot = freeSpot(w, h);
   }
@@ -838,6 +943,11 @@ function addWidget(kind, size, material, opts = {}) {
 function removeWidget(id) {
   const w = S.cfg.widgets.find((x) => x.id === id);
   if (!w) return;
+  // 桌面至少保留一个可见组件（收纳面板也计入）；隐藏卡片的移除不影响桌面数量
+  if (isShown(w) && desktopComponentCount() <= 1) {
+    toast('至少保留一个组件');
+    return;
+  }
   S.cfg.widgets = S.cfg.widgets.filter((x) => x.id !== id);
   // 组件没了，正文也别一直躺在配置里（后端 normalize 也会再清一次）
   if (S.cfg.notes) delete S.cfg.notes[id];
@@ -858,7 +968,7 @@ function freeSpot(w, h) {
   const clash = (a) =>
     boxes.some((b) => a.x < b.x + b.w + GAP && a.x + a.w + GAP > b.x && a.y < b.y + b.h + GAP && a.y + a.h + GAP > b.y);
 
-  for (let y = pad; y + h <= S.design.h - pad; y += GAP) {
+  for (let y = pad; y + h <= bottomLimit(); y += GAP) {
     for (let x = pad; x + w <= limitX; x += GAP) {
       const box = { x, y, w, h };
       if (!clash(box)) return box;
@@ -879,6 +989,27 @@ async function refreshDesktop() {
   renderPanel();
 }
 
+/** 收纳面板最小可见高度（设计像素）：至少让面板标题栏与底部操作行都在任务栏上方。 */
+const ORG_MIN_H = 120;
+
+/** 桌面组件底边与任务栏之间留出的距离（设计像素）。 */
+const TASKBAR_GAP = 50;
+
+/** 桌面组件（卡片与收纳面板）底边允许到达的设计像素位置。
+ *  主窗口铺满整屏（含任务栏区域），screen.availHeight 已扣掉任务栏等系统保留区，
+ *  换算回设计像素后再预留 TASKBAR_GAP，组件和从面板底部弹出的一键整理菜单都不会压到任务栏。 */
+function bottomLimit() {
+  const ui = S.scale || 1;
+  const avail = Math.min(window.innerHeight, window.screen?.availHeight || window.innerHeight);
+  return Math.max(0, avail / ui - TASKBAR_GAP);
+}
+
+/** 按当前位置重算面板最大高度：内容超出时由内部 .shelves 滚动，底栏「一键整理」始终可见。 */
+function syncPanelMaxHeight(el = $('#organizer'), o = S.cfg?.organizer) {
+  if (!el || !o) return;
+  el.style.maxHeight = `${Math.max(ORG_MIN_H, Math.floor(bottomLimit() - o.y))}px`;
+}
+
 function renderPanel() {
   const el = $('#organizer');
   const o = S.cfg.organizer;
@@ -891,17 +1022,30 @@ function renderPanel() {
     return;
   }
   el.hidden = false;
+  o.w = ORG_W;
   el.className = 'panel surface';
   el.style.left = `${o.x}px`;
   el.style.top = `${o.y}px`;
-  el.style.width = `${o.w}px`;
-  // h=0 表示高度跟内容走；用户拖过之后才固定
-  el.style.height = o.h ? `${o.h}px` : 'auto';
+  // 宽度固定（两张中号 + 一条缝），高度完全跟内容走；最大高度按任务栏上方可视区收紧
+  el.style.width = `${ORG_W}px`;
+  el.style.height = 'auto';
+  syncPanelMaxHeight(el, o);
   el.style.setProperty('--shot-x', `${-o.x}px`);
   el.style.setProperty('--shot-y', `${-o.y}px`);
 
   // 调色板随后端下发；handlers 里没带时 organizer.js 用自己的兜底
   renderOrganizer(el, S.cfg, S.view, { ...handlers, palette: S.palette });
+  // 面板显示/换内容后若压到卡片，就近挪到空位，保证组件之间不重叠
+  if (resolvePanelOverlap()) {
+    el.style.left = `${o.x}px`;
+    el.style.top = `${o.y}px`;
+    el.style.setProperty('--shot-x', `${-o.x}px`);
+    el.style.setProperty('--shot-y', `${-o.y}px`);
+    syncPanelMaxHeight(el, o);
+    save();
+  }
+  paintOrganizerClock(el, S.cfg.show_seconds !== false);
+  paintOrganizerNet(el, S.metrics);
   attachPanelChrome(el);
   paintShotVars();
   scheduleHit();
@@ -913,6 +1057,10 @@ function renderPanel() {
 function setOrganizer(on) {
   const o = S.cfg.organizer;
   if (!o || (o.enabled !== false) === !!on) return;
+  if (!on && desktopComponentCount() <= 1) {
+    toast('至少保留一个组件');
+    return;
+  }
   o.enabled = !!on;
   renderPanel();
   save();
@@ -922,6 +1070,11 @@ function setOrganizer(on) {
 function removeOrganizer() {
   const o = S.cfg.organizer;
   if (!o || o.enabled === false) return;
+  // 面板本身也算一个组件：桌面上只剩它时同样不能移除
+  if (desktopComponentCount() <= 1) {
+    toast('至少保留一个组件');
+    return;
+  }
   setOrganizer(false);
   toast('已移除桌面收纳，可在控制中心「分组」页加回来');
 }
@@ -987,7 +1140,11 @@ const handlers = {
     items.push({ label: '刷新', act: () => handlers.refresh() });
     // 移除只关掉这块面板，分组和文件原样留在磁盘上，随时能从控制中心加回来
     items.push({ sep: true });
-    items.push({ label: '移除桌面收纳', act: () => removeOrganizer() });
+    items.push({
+      label: '移除桌面收纳',
+      disabled: desktopComponentCount() <= 1,
+      act: () => removeOrganizer()
+    });
 
     showMenu({ x: e.clientX, y: e.clientY }, items);
   },
@@ -1118,42 +1275,12 @@ async function moveGroup(i, delta) {
 }
 
 function attachPanelChrome(el) {
-  if (el.querySelector('.grip')) return;
   // renderOrganizer 每次都会重写 innerHTML，但面板元素本身不换，
   // 所以监听只在该元素上绑一次，否则重渲染几次就会拖出好几倍事件
   if (el.dataset.chrome === '1') return;
   el.dataset.chrome = '1';
-  el.insertAdjacentHTML('beforeend', `<div class="grip" title="拖动改变面板大小"></div>`);
-  const grip = el.querySelector('.grip');
-  grip.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    const o = S.cfg.organizer;
-    const sx = e.clientX;
-    const sy = e.clientY;
-    const origin = { w: o.w, h: o.h || el.offsetHeight };
-    S.force = true;
-    // 窗口是按热区裁的：一进拖拽就恢复整窗，否则拉出去的部分当场被裁掉
-    updateHit();
-    const onMove = (ev) => {
-      // 宽高也落 6px 网格：面板边缘才能和卡片边缘落在同一条线上。
-      // 横向最多拉到两张中号 + 一条缝（ORG_W），再宽就超出卡片网格了。
-      o.w = onGrid(
-        clamp(origin.w + (ev.clientX - sx) / S.scale, 320, Math.min(ORG_W, S.design.w - o.x))
-      );
-      o.h = onGrid(clamp(origin.h + (ev.clientY - sy) / S.scale, 260, S.design.h - o.y));
-      el.style.width = `${o.w}px`;
-      el.style.height = `${o.h}px`;
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      S.force = false;
-      save();
-      scheduleHit();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  });
+  // 面板宽度固定、高度随内容自适应，右下角不再提供缩放把手（旧 DOM 残留也顺手清掉）
+  el.querySelector('.grip')?.remove();
 
   el.addEventListener('pointerdown', (e) => {
     if (!e.target.closest('.org-head')) return;
@@ -1162,22 +1289,40 @@ function attachPanelChrome(el) {
     const sx = e.clientX;
     const sy = e.clientY;
     const origin = { x: o.x, y: o.y };
-    // h=0 表示高度跟内容走，此时配置里没有真实高度，得读一次布局
-    const oh = o.h || el.offsetHeight || 0;
+    const oh = el.offsetHeight || 0;
     // 和卡片同一套吸附：先贴邻卡的边（含其它卡片），贴不上再落 6px 网格
     const { xs, ys } = refLines(null, false);
     S.force = true;
     updateHit();
     const onMove = (ev) => {
-      const nx = clamp(origin.x + (ev.clientX - sx) / S.scale, 0, S.design.w - o.w);
-      const ny = clamp(origin.y + (ev.clientY - sy) / S.scale, 0, S.design.h - oh);
-      const hitX = snapStart(nx, o.w, xs);
+      const nx = clamp(origin.x + (ev.clientX - sx) / S.scale, 0, S.design.w - ORG_W);
+      const maxY = Math.max(0, Math.min(S.design.h - oh, bottomLimit() - ORG_MIN_H));
+      const ny = clamp(origin.y + (ev.clientY - sy) / S.scale, 0, maxY);
+      const hitX = snapStart(nx, ORG_W, xs);
       const hitY = snapStart(ny, oh, ys);
-      o.x = Math.round(hitX ? clamp(hitX.pos, 0, S.design.w - o.w) : onGrid(nx));
-      o.y = Math.round(hitY ? clamp(hitY.pos, 0, S.design.h - oh) : onGrid(ny));
+      const wantX = Math.round(hitX ? clamp(hitX.pos, 0, S.design.w - ORG_W) : onGrid(nx));
+      const wantY = Math.round(hitY ? clamp(hitY.pos, 0, maxY) : onGrid(ny));
+      // 面板也不能压到任何卡片：冲突时先沿单轴滑动，否则停在上一处合法位置
+      const fitsOrg = (x, y) =>
+        !collidesWithAny({ x, y, w: ORG_W, h: el.offsetHeight || oh }, '__org');
+      let ax = wantX;
+      let ay = wantY;
+      if (!fitsOrg(ax, ay)) {
+        if (fitsOrg(ax, o.y)) ay = o.y;
+        else if (fitsOrg(o.x, ay)) ax = o.x;
+        else {
+          ax = o.x;
+          ay = o.y;
+        }
+      }
+      if (fitsOrg(ax, ay)) {
+        o.x = ax;
+        o.y = ay;
+      }
       showGuides(hitX?.line ?? null, hitY?.line ?? null);
       el.style.left = `${o.x}px`;
       el.style.top = `${o.y}px`;
+      syncPanelMaxHeight(el, o);
       el.style.setProperty('--shot-x', `${-o.x}px`);
       el.style.setProperty('--shot-y', `${-o.y}px`);
     };
@@ -1512,7 +1657,7 @@ function handleHubAction(a) {
       w.w = cw;
       w.h = ch;
       w.x = Math.round(clamp(w.x, 0, Math.max(0, S.design.w - cw)));
-      w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - ch)));
+      w.y = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - ch)));
       // 只有正显示且还在顶边锚点时才重新居中；隐藏时改指标不能动用户位置
       if (isShown(w) && w.y === 4 * GRID) {
         w.x = Math.max(4 * GRID, Math.round(((S.design.w - cw) / 2) / GRID) * GRID);
@@ -1531,13 +1676,14 @@ function handleHubAction(a) {
       const w = S.cfg.widgets.find((x) => x.id === a.id);
       if (!w) break;
       w.visible = !!a.visible;
+      if (w.visible) ensureWidgetFree(w);
       renderWidgets();
       ensureGlass();
       save();
       break;
     }
     case 'remove-widget':
-      if (S.cfg.widgets.length > 1) removeWidget(a.id);
+      removeWidget(a.id);
       break;
     case 'set-size': {
       const w = S.cfg.widgets.find((x) => x.id === a.id);
@@ -1561,6 +1707,7 @@ function handleHubAction(a) {
     case 'set-seconds':
       S.cfg.show_seconds = !!a.on;
       setShowSeconds(!!a.on);
+      paintOrganizerClock($('#organizer'), !!a.on);
       save();
       break;
     case 'refresh-glass':
@@ -1637,7 +1784,10 @@ function onConfigChanged(cfg) {
   }
   if (labelsChanged) applyMaterial();
   if (cornersChanged) applyCorners();
-  if (secChanged) setShowSeconds(S.cfg.show_seconds);
+  if (secChanged) {
+    setShowSeconds(S.cfg.show_seconds);
+    paintOrganizerClock($('#organizer'), S.cfg.show_seconds);
+  }
   if (favChanged) {
     for (const [id, m] of S.mounted) {
       const w = S.cfg.widgets.find((x) => x.id === id);
@@ -1683,7 +1833,7 @@ function applyScale(scale) {
   const o = S.cfg.organizer;
   if (o) {
     o.x = Math.round(clamp(o.x, 0, Math.max(0, S.design.w - o.w)));
-    o.y = Math.round(clamp(o.y, 0, Math.max(0, S.design.h - o.h)));
+    o.y = Math.round(clamp(o.y, 0, Math.max(0, Math.min(S.design.h - o.h, bottomLimit() - ORG_MIN_H))));
   }
 
   layoutStage();
@@ -1751,8 +1901,12 @@ function showMenu(anchor, items) {
 
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
-  menu.style.left = `${Math.min(anchor.x, window.innerWidth - w - 8)}px`;
-  menu.style.top = `${Math.min(anchor.y, window.innerHeight - h - 8)}px`;
+  // 主窗口铺满整屏（含任务栏）：screen.availHeight 是扣掉任务栏后的可视区；
+  // 组件底部已经预留了 TASKBAR_GAP 给一键整理菜单，这里只按任务栏可视区兜底夹取，
+  // 不再额外上移，菜单与面板的相对位置保持不变。
+  const availH = Math.min(window.innerHeight, window.screen?.availHeight || window.innerHeight);
+  menu.style.left = `${Math.max(8, Math.min(anchor.x, window.innerWidth - w - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(anchor.y, availH - h - 8))}px`;
 
   menu.onclick = async (e) => {
     const i = e.target.closest('[data-i]')?.dataset.i;
@@ -2148,6 +2302,7 @@ function bindGlobalEvents() {
 
   window.addEventListener('resize', () => {
     layoutStage();
+    syncPanelMaxHeight($('#organizer'), S.cfg?.organizer);
     updateHit();
   });
 
@@ -2158,6 +2313,7 @@ function bindGlobalEvents() {
     S.counters.metrics++;
     S.metrics = e.payload;
     for (const m of S.mounted.values()) m.inst?.metrics?.(e.payload);
+    paintOrganizerNet($('#organizer'), e.payload);
   });
 
   // 音乐卡的三路数据：播放状态（约 1s 一拍）、歌词（换歌时查一次）、
@@ -2269,6 +2425,7 @@ function bindGlobalEvents() {
         const next = !(S.cfg.show_seconds !== false);
         S.cfg.show_seconds = next;
         setShowSeconds(next);
+        paintOrganizerClock($('#organizer'), next);
         for (const inst of S.mounted.values()) inst?.tick?.();
         save();
         pushTrayState();
@@ -2332,8 +2489,13 @@ function bindGlobalEvents() {
     const on = !!e.payload;
     S.cfg.show_seconds = on;
     setShowSeconds(on);
+    paintOrganizerClock($('#organizer'), on);
     for (const inst of S.mounted.values()) inst?.tick?.();
   });
+
+  // 收纳面板标题栏的时间每秒走一格（是否显示秒由 show_seconds 决定）
+  paintOrganizerClock($('#organizer'), S.cfg.show_seconds !== false);
+  setInterval(() => paintOrganizerClock($('#organizer'), S.cfg?.show_seconds !== false), 1000);
 
   // 从资源管理器拖文件进来：按落点判断要收进哪个格子
   const onDragPos = (payload) => {

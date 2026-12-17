@@ -6,12 +6,13 @@
  * 最后一组「待整理」是虚拟的：显示桌面上还没进任何格子的东西。
  */
 
-import { esc } from './util.js';
+import { esc, linkRate, pad2, spark, speed } from './util.js';
 
-// 面板宽度 = 两张中号组件 + 一条缝（426），6 列时格子仍有 62px 见方，
-// 图标 24 / 标签 8px 都不用再缩；7 列会把格子压到 53px，标签几乎只能放 5 个字。
-const COLS = 6;
-// 预览条数按「整行铺满」定：11 项 + 「更多」= 12 = 两排（COLS 6）
+// 面板宽度固定为两张中号组件 + 一条缝（426，不可拖拽改宽）。
+// 在这个宽度下每排 7 格：格子约 53px 见方，图标与圆角按比例缩小，风格比例不变；
+// 7 列比 6 列多放一项，三排就能展示 20 项。
+const COLS = 7;
+// 预览条数按「整行铺满」定：13 项 + 「更多」= 14 = 两排（COLS 7）
 const LOOSE_PREVIEW = COLS * 2 - 1;
 
 const ICON_CACHE = new Map();
@@ -118,13 +119,13 @@ export function renderOrganizer(el, cfg, view, handlers) {
   // 所有分组都折起来了才把按钮切成「全部展开」
   const allFolded = groups.length > 0 && groups.every((g) => foldedIds.has(g.id));
   const total = groups.reduce((n, g) => n + (g.items?.length || 0), 0);
-  const looseTotal = loose.items.length;
 
   el.innerHTML = `
     <div class="body">
       <div class="org-head">
         <span class="org-title">桌面收纳</span>
         <span class="org-sub">${groups.length} 组 · ${total} 项</span>
+        <span class="org-time num" aria-hidden="true"></span>
         <div class="org-tools">
           <button class="iconbtn" data-act="fold-all" title="${allFolded ? '全部展开' : '全部折叠'}">
             ${
@@ -149,8 +150,22 @@ export function renderOrganizer(el, cfg, view, handlers) {
         ${shelfHtml(loose, false, true, palette)}
       </div>
       <div class="org-foot">
-        <span>桌面还有 <b>${looseTotal}</b> 项未收纳</span>
-        <span class="spacer"></span>
+        <div class="org-net pf-row" aria-label="网络速率">
+          <div class="pf-item" data-net="down" style="--pf-hue:#3d8bf0">
+            <div class="pf-head"><i class="pf-dot"></i><span class="pf-n">下行</span><em class="pf-cap"></em></div>
+            <div class="pf-plot">
+              <svg class="pf-spark" preserveAspectRatio="none"></svg>
+              <div class="pf-data"><div class="pf-v"></div></div>
+            </div>
+          </div>
+          <div class="pf-item" data-net="up" style="--pf-hue:#a98a76">
+            <div class="pf-head"><i class="pf-dot"></i><span class="pf-n">上行</span><em class="pf-cap"></em></div>
+            <div class="pf-plot">
+              <svg class="pf-spark" preserveAspectRatio="none"></svg>
+              <div class="pf-data"><div class="pf-v"></div></div>
+            </div>
+          </div>
+        </div>
         <button class="pbtn" data-act="tidy">
           <svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 4h10M5.6 4V2.6h2.8V4M3.4 4l.6 8h6l.6-8"/></svg>
           一键整理
@@ -314,6 +329,68 @@ export function renderOrganizer(el, cfg, view, handlers) {
   };
 
   return { shelves };
+}
+
+/** 顶部标题栏的时间：跟在「N 组 · M 项」后面，秒开启时把秒缩成小字
+ *  （和时钟组件一样用 <small> 降一档字号），关闭秒时只留 HH:MM。 */
+export function paintOrganizerClock(root, showSeconds = true) {
+  const el = (root || document).querySelector('.org-time');
+  if (!el) return;
+  const d = new Date();
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  el.innerHTML = showSeconds ? `${hm}<small>${pad2(d.getSeconds())}</small>` : hm;
+}
+
+function drawOrgSpark(svg, vals, key, hue) {
+  if (!svg) return;
+  const w = svg.clientWidth || 150;
+  const h = svg.clientHeight || 28;
+  const top = Math.round(h * 0.55);
+  const { line, area } = spark(vals, w, h - top, 1.5, 0);
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  if (!line) {
+    svg.innerHTML = '';
+    return;
+  }
+  const gid = `org-g-${key}`;
+  const mid = `org-m-${key}`;
+  svg.innerHTML = `<defs>
+      <linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="${hue}" stop-opacity="0"/>
+        <stop offset="1" stop-color="${hue}" stop-opacity=".22"/>
+      </linearGradient>
+      <linearGradient id="${mid}-g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${w}" y2="0">
+        <stop offset="0" stop-color="#fff" stop-opacity="0"/>
+        <stop offset=".45" stop-color="#fff" stop-opacity=".62"/>
+        <stop offset="1" stop-color="#fff" stop-opacity="1"/>
+      </linearGradient>
+      <mask id="${mid}" maskUnits="userSpaceOnUse" x="0" y="0" width="${w}" height="${h}">
+        <rect x="0" y="0" width="${w}" height="${h}" fill="url(#${mid}-g)"/>
+      </mask>
+    </defs>
+    <g mask="url(#${mid})">
+      <g transform="translate(0,${top})">
+        <path d="${area}" fill="url(#${gid})"/>
+        <path d="${line}" fill="none" stroke="${hue}" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+      </g>
+    </g>`;
+}
+
+/** 面板底部的网络上下行：文字数值 + 走势图，样式沿用游戏性能指标列。 */
+export function paintOrganizerNet(root, s) {
+  const box = (root || document).querySelector('.org-net');
+  if (!box) return;
+  const rate = linkRate(s?.link_speed);
+  for (const key of ['down', 'up']) {
+    const item = box.querySelector(`.pf-item[data-net="${key}"]`);
+    if (!item) continue;
+    const has = !!s && Number.isFinite(Number(s[key]));
+    const d = has ? speed(s[key]) : { v: '--', u: '' };
+    item.querySelector('.pf-cap').textContent = rate.v ? `${rate.v}${rate.u}` : '';
+    item.querySelector('.pf-v').innerHTML = `<b>${esc(d.v)}</b>${d.u ? `<small>${esc(d.u)}</small>` : ''}`;
+    const hist = Array.isArray(s?.[`${key}_history`]) ? s[`${key}_history`].slice() : [];
+    drawOrgSpark(item.querySelector('.pf-spark'), hist, key, key === 'down' ? '#3d8bf0' : '#a98a76');
+  }
 }
 
 /** OS 文件拖进来时，按坐标找落在哪个分组 */
