@@ -239,7 +239,7 @@ function orgBox() {
   const o = S.cfg?.organizer;
   if (!o || o.enabled === false) return null;
   const el = $('#organizer');
-  const h = el && !el.hidden && el.offsetHeight ? el.offsetHeight : Math.max(ORG_MIN_H, bottomLimit() - o.y);
+  const h = el && !el.hidden && el.offsetHeight ? el.offsetHeight : Math.max(ORG_MIN_H, panelBottomLimit() - o.y);
   return { id: '__org', x: o.x, y: o.y, w: ORG_W, h };
 }
 
@@ -260,8 +260,8 @@ function collidesWithAny(box, exclude = null) {
   return obstacleBoxes(exclude).some((b) => rectsClash(rect, b));
 }
 
-/** 在 6px 网格上找离 (preferX, preferY) 最近的空位；limit 可选，默认不越过任务栏上方的底线。 */
-function findNearestFreeSpot(box, preferX, preferY, exclude = null, limit = bottomLimit()) {
+/** 在 6px 网格上找离 (preferX, preferY) 最近的空位；limit 可选，默认不越过屏幕底部。 */
+function findNearestFreeSpot(box, preferX, preferY, exclude = null, limit = Infinity) {
   const bottom = Math.min(S.design.h, limit);
   const maxX = Math.max(0, Math.floor((S.design.w - box.w) / GRID) * GRID);
   const maxY = Math.max(0, Math.floor((bottom - box.h) / GRID) * GRID);
@@ -297,7 +297,7 @@ function resolvePanelOverlap() {
   const h = el && !el.hidden && el.offsetHeight ? el.offsetHeight : orgBox()?.h || ORG_MIN_H;
   const box = { id: '__org', x: o.x, y: o.y, w: ORG_W, h };
   if (!collidesWithAny(box, '__org')) return false;
-  const spot = findNearestFreeSpot(box, o.x, o.y, '__org', bottomLimit());
+  const spot = findNearestFreeSpot(box, o.x, o.y, '__org', panelBottomLimit());
   if (!spot) return false;
   o.x = spot.x;
   o.y = spot.y;
@@ -335,9 +335,9 @@ function normalizeSizes() {
       w.w = nw;
       w.h = nh;
     }
-    // 改成预设尺寸后可能顶出屏幕，拉回来（底边同样不越过任务栏上方 TASKBAR_GAP 的底线）
+    // 改成预设尺寸后可能顶出屏幕，拉回来
     const nx = Math.round(clamp(w.x, 0, Math.max(0, S.design.w - nw)));
-    const ny = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - nh)));
+    const ny = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - nh)));
     w.x = nx;
     w.y = ny;
   }
@@ -348,7 +348,7 @@ function normalizeSizes() {
     // 隐藏卡片不占桌面位置：只把自己的坐标规整一下，不参与让位、也不挡别的卡
     if (!isShown(w)) {
       w.x = Math.round(w.x / GRID) * GRID;
-      w.y = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - w.h)) / GRID) * GRID;
+      w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - w.h)) / GRID) * GRID;
       continue;
     }
     let guard = 0;
@@ -360,7 +360,7 @@ function normalizeSizes() {
       else w.y = hit.y + hit.h + GAP;
     }
     w.x = Math.round(w.x / GRID) * GRID;
-    w.y = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - w.h)) / GRID) * GRID;
+    w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - w.h)) / GRID) * GRID;
     placed.push(w);
   }
 
@@ -659,7 +659,7 @@ function setCardSize(el, w, size) {
   w.w = nw;
   w.h = nh;
   w.x = Math.round(clamp(w.x, 0, Math.max(0, S.design.w - nw)));
-  w.y = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - nh)));
+  w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - nh)));
   // 变大后可能压到邻卡或收纳面板：就近挪到空位，保证组件之间不重叠
   ensureWidgetFree(w);
 
@@ -810,7 +810,7 @@ function startDrag(e, el, w, { stop = true, preventDefault = true } = {}) {
     }
     const { xs, ys } = refLines(w.id);
 
-    const maxY = Math.max(0, bottomLimit() - w.h);
+    const maxY = Math.max(0, S.design.h - w.h);
     const nx = clamp(origin.x + dx, 0, S.design.w - w.w);
     const ny = clamp(origin.y + dy, 0, maxY);
     const hitX = snapStart(nx, w.w, xs);
@@ -969,7 +969,7 @@ function freeSpot(w, h) {
   const clash = (a) =>
     boxes.some((b) => a.x < b.x + b.w + GAP && a.x + a.w + GAP > b.x && a.y < b.y + b.h + GAP && a.y + a.h + GAP > b.y);
 
-  for (let y = pad; y + h <= bottomLimit(); y += GAP) {
+  for (let y = pad; y + h <= S.design.h - pad; y += GAP) {
     for (let x = pad; x + w <= limitX; x += GAP) {
       const box = { x, y, w, h };
       if (!clash(box)) return box;
@@ -993,22 +993,23 @@ async function refreshDesktop() {
 /** 收纳面板最小可见高度（设计像素）：至少让面板标题栏与底部操作行都在任务栏上方。 */
 const ORG_MIN_H = 120;
 
-/** 桌面组件底边与任务栏之间留出的距离（设计像素）。 */
-const TASKBAR_GAP = 50;
+/** 桌面收纳面板下边框与任务栏之间保留的距离（设计像素）。 */
+const PANEL_TASKBAR_GAP = 50;
 
-/** 桌面组件（卡片与收纳面板）底边允许到达的设计像素位置。
+/** 收纳面板底边允许到达的设计像素位置（以面板下边框到任务栏的距离为准）。
  *  主窗口铺满整屏（含任务栏区域），screen.availHeight 已扣掉任务栏等系统保留区，
- *  换算回设计像素后再预留 TASKBAR_GAP，组件和从面板底部弹出的一键整理菜单都不会压到任务栏。 */
-function bottomLimit() {
+ *  换算回设计像素后再减去 PANEL_TASKBAR_GAP，面板展开时不会伸到任务栏上。
+ *  卡片仍按屏幕设计高度夹取，不受这条底线限制。 */
+function panelBottomLimit() {
   const ui = S.scale || 1;
   const avail = Math.min(window.innerHeight, window.screen?.availHeight || window.innerHeight);
-  return Math.max(0, avail / ui - TASKBAR_GAP);
+  return Math.max(0, avail / ui - PANEL_TASKBAR_GAP);
 }
 
 /** 按当前位置重算面板最大高度：内容超出时由内部 .shelves 滚动，底栏「一键整理」始终可见。 */
 function syncPanelMaxHeight(el = $('#organizer'), o = S.cfg?.organizer) {
   if (!el || !o) return;
-  el.style.maxHeight = `${Math.max(ORG_MIN_H, Math.floor(bottomLimit() - o.y))}px`;
+  el.style.maxHeight = `${Math.max(ORG_MIN_H, Math.floor(panelBottomLimit() - o.y))}px`;
 }
 
 function renderPanel() {
@@ -1297,7 +1298,7 @@ function attachPanelChrome(el) {
     updateHit();
     const onMove = (ev) => {
       const nx = clamp(origin.x + (ev.clientX - sx) / S.scale, 0, S.design.w - ORG_W);
-      const maxY = Math.max(0, Math.min(S.design.h - oh, bottomLimit() - ORG_MIN_H));
+      const maxY = Math.max(0, Math.min(S.design.h - oh, panelBottomLimit() - ORG_MIN_H));
       const ny = clamp(origin.y + (ev.clientY - sy) / S.scale, 0, maxY);
       const hitX = snapStart(nx, ORG_W, xs);
       const hitY = snapStart(ny, oh, ys);
@@ -1659,7 +1660,7 @@ function handleHubAction(a) {
       w.w = cw;
       w.h = ch;
       w.x = Math.round(clamp(w.x, 0, Math.max(0, S.design.w - cw)));
-      w.y = Math.round(clamp(w.y, 0, Math.max(0, bottomLimit() - ch)));
+      w.y = Math.round(clamp(w.y, 0, Math.max(0, S.design.h - ch)));
       // 只有正显示且还在顶边锚点时才重新居中；隐藏时改指标不能动用户位置
       if (isShown(w) && w.y === 4 * GRID) {
         w.x = Math.max(4 * GRID, Math.round(((S.design.w - cw) / 2) / GRID) * GRID);
@@ -1835,7 +1836,7 @@ function applyScale(scale) {
   const o = S.cfg.organizer;
   if (o) {
     o.x = Math.round(clamp(o.x, 0, Math.max(0, S.design.w - o.w)));
-    o.y = Math.round(clamp(o.y, 0, Math.max(0, Math.min(S.design.h - o.h, bottomLimit() - ORG_MIN_H))));
+    o.y = Math.round(clamp(o.y, 0, Math.max(0, Math.min(S.design.h - o.h, panelBottomLimit() - ORG_MIN_H))));
   }
 
   layoutStage();
@@ -1904,8 +1905,7 @@ function showMenu(anchor, items) {
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
   // 主窗口铺满整屏（含任务栏）：screen.availHeight 是扣掉任务栏后的可视区；
-  // 组件底部已经预留了 TASKBAR_GAP 给一键整理菜单，这里只按任务栏可视区兜底夹取，
-  // 不再额外上移，菜单与面板的相对位置保持不变。
+  // 50px 留白只作用于收纳面板下边框，这里仍只按任务栏可视区兜底夹取，不额外上移。
   const availH = Math.min(window.innerHeight, window.screen?.availHeight || window.innerHeight);
   menu.style.left = `${Math.max(8, Math.min(anchor.x, window.innerWidth - w - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(anchor.y, availH - h - 8))}px`;
