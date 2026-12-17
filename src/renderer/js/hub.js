@@ -610,14 +610,27 @@ function weatherRegionName(r) {
   return r?.city || r?.admin || '未设置';
 }
 
+/** 绑定到某个地区的天气卡（未绑定或绑定已失效的卡会回落到第一个地区）。 */
+function weatherWidgetsForRegion(regionId) {
+  return (H.cfg?.widgets || []).filter(
+    (w) => w.kind === 'weather' && (weatherRegionOf(w)?.id || '') === (regionId || '')
+  );
+}
+
+/** 这个地区当前是否有可见的天气卡在桌面上。 */
+function weatherRegionOnDesktop(r) {
+  return weatherWidgetsForRegion(r?.id || '').some((w) => w.visible !== false);
+}
+
 function renderWeatherRegions() {
   const box = $('#weather-list');
   if (!box) return;
   const regions = weatherRegions();
   $('#weather-count').textContent = `${regions.length} 个地区`;
   box.innerHTML = regions
-    .map(
-      (r) => `<div class="srow2">
+    .map((r) => {
+      const on = weatherRegionOnDesktop(r);
+      return `<div class="srow2">
         <div class="lab">${esc(weatherRegionName(r))}<small>${esc(
         r.admin || `${Number(r.lat).toFixed(2)}, ${Number(r.lon).toFixed(2)}`
       )}</small></div>
@@ -626,10 +639,63 @@ function renderWeatherRegions() {
           <button class="btn sm ghost" data-act="weather-del" data-id="${esc(r.id)}" ${
         regions.length <= 1 ? 'disabled title="至少保留一个地区"' : ''
       }>删除</button>
+          <button class="pp-toggle" type="button" data-act="weather-desktop" data-id="${esc(
+            r.id
+          )}" aria-pressed="${on}" title="${
+        on ? '从桌面移除这个地区的天气卡' : '把这个地区的天气卡添加到桌面'
+      }"><span>添加到桌面</span><span class="switch${on ? ' on' : ''}"></span></button>
         </div>
-      </div>`
-    )
+      </div>`;
+    })
     .join('');
+}
+
+/** 天气地区的「添加到桌面」开关：有可见卡就藏起来，没有就恢复隐藏卡或新建一张。 */
+function toggleWeatherRegionDesktop(regionId) {
+  const r = weatherRegions().find((x) => (x.id || '') === (regionId || ''));
+  if (!r) return;
+  const cards = weatherWidgetsForRegion(r.id || '');
+  const visible = cards.filter((w) => w.visible !== false);
+  if (visible.length) {
+    // 最后一个可见组件不能藏，规则和「我的组件」移除按钮一致
+    if (desktopComponentCount() - visible.length <= 0) return toast('至少保留一个组件');
+    for (const w of visible) {
+      w.visible = false;
+      send({ type: 'set-widget-visible', id: w.id, visible: false });
+    }
+    renderWeatherRegions();
+    renderWidgets();
+    return toast(`已从桌面移除「${weatherRegionName(r)}」天气卡`);
+  }
+  const hidden = cards.filter((w) => w.visible === false);
+  if (hidden.length) {
+    for (const w of hidden) {
+      w.visible = true;
+      send({ type: 'set-widget-visible', id: w.id, visible: true });
+    }
+  } else {
+    const id = `weather-${Date.now().toString(36)}`;
+    const [w, h] = dimsOf('m');
+    H.cfg.widgets = H.cfg.widgets || [];
+    H.cfg.widgets.push({
+      id,
+      kind: 'weather',
+      x: 0,
+      y: 0,
+      size: 'm',
+      w,
+      h,
+      material: '',
+      metrics: [],
+      perf_temps: [],
+      weather_region: r.id || '',
+      visible: true
+    });
+    send({ type: 'add-widget', id, kind: 'weather', size: 'm', weather_region: r.id || '' });
+  }
+  renderWeatherRegions();
+  renderWidgets();
+  toast(`已把「${weatherRegionName(r)}」添加到桌面`);
 }
 
 /* ---------------- 音乐控制 ---------------- */
@@ -1348,10 +1414,72 @@ function renderSettings() {
   renderSwitches();
 }
 
+function launcherWidgets() {
+  return (H.cfg?.widgets || []).filter((w) => w.kind === 'launcher');
+}
+
+function launcherOnDesktop() {
+  return launcherWidgets().some((w) => w.visible !== false);
+}
+
+/** 系统入口页的「添加到桌面」开关：没有可见卡就恢复隐藏卡或新建一张，有就全部隐藏。 */
+function toggleLauncherDesktop() {
+  const cards = launcherWidgets();
+  const visible = cards.filter((w) => w.visible !== false);
+  if (visible.length) {
+    if (desktopComponentCount() - visible.length <= 0) {
+      renderLauncherFavorites();
+      return toast('至少保留一个组件');
+    }
+    for (const w of visible) {
+      w.visible = false;
+      send({ type: 'set-widget-visible', id: w.id, visible: false });
+    }
+    renderWidgets();
+    renderLauncherFavorites();
+    return toast('已从桌面移除系统入口卡片');
+  }
+  const hidden = cards.filter((w) => w.visible === false);
+  if (hidden.length) {
+    for (const w of hidden) {
+      w.visible = true;
+      send({ type: 'set-widget-visible', id: w.id, visible: true });
+    }
+  } else {
+    const id = `launcher-${Date.now().toString(36)}`;
+    const [w, h] = dimsOf('m');
+    H.cfg.widgets = H.cfg.widgets || [];
+    H.cfg.widgets.push({
+      id,
+      kind: 'launcher',
+      x: 0,
+      y: 0,
+      size: 'm',
+      w,
+      h,
+      material: '',
+      metrics: [],
+      perf_temps: [],
+      weather_region: '',
+      visible: true
+    });
+    send({ type: 'add-widget', id, kind: 'launcher', size: 'm' });
+  }
+  renderWidgets();
+  renderLauncherFavorites();
+  toast('已把系统入口卡片添加到桌面');
+}
+
 function renderLauncherFavorites() {
   const picked = $('#launcher-picked');
   const all = $('#launcher-all');
   if (!picked || !all) return;
+  const toggle = $('#launcher-desktop-toggle');
+  if (toggle) {
+    const on = launcherOnDesktop();
+    toggle.setAttribute('aria-pressed', String(on));
+    toggle.querySelector('.switch')?.classList.toggle('on', on);
+  }
   const favs = Array.isArray(H.cfg?.launcher_favorites) ? H.cfg.launcher_favorites : [];
   const entries = Array.isArray(H.entries) ? H.entries : [];
   const byId = (id) => entries.find((e) => e.id === id);
@@ -2020,6 +2148,19 @@ function bindEvents() {
     if (act === 'lyric-color-reset') return setLyricColors('', '');
     if (act === 'perf-admin') return togglePerfAdmin();
     if (act === 'perf-add-desktop') return togglePerfDesktop();
+    if (act === 'launcher-desktop') return toggleLauncherDesktop();
+    if (act === 'weather-desktop') return toggleWeatherRegionDesktop(id);
+    if (act === 'organizer-remove') {
+      const org = H.cfg.organizer;
+      if (!org || org.enabled === false) return;
+      if (desktopComponentCount() <= 1) return toast('至少保留一个组件');
+      org.enabled = false;
+      send({ type: 'set-organizer', on: false });
+      renderWidgets();
+      renderGallery();
+      renderSwitches();
+      return toast('已移除桌面收纳，分组和文件都还在');
+    }
     if (act === 'launcher-reset') {
       if (await saveLauncherFavorites([])) toast('已恢复默认 10 个常用项');
       return;

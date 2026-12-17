@@ -934,6 +934,7 @@ function addWidget(kind, size, material, opts = {}) {
   };
   if (Array.isArray(opts.metrics)) widget.metrics = opts.metrics.slice();
   if (Array.isArray(opts.temps)) widget.perf_temps = opts.temps.slice();
+  if (typeof opts.weather_region === 'string') widget.weather_region = opts.weather_region;
   S.cfg.widgets.push(widget);
   renderWidgets();
   save();
@@ -1641,6 +1642,7 @@ function handleHubAction(a) {
         anchor: a.anchor,
         metrics: a.metrics,
         temps: a.temps,
+        weather_region: a.weather_region,
         hidden: !!a.hidden
       });
       break;
