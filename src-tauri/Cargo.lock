@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "fy-desktop"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "auto-launch",
  "base64 0.22.1",
