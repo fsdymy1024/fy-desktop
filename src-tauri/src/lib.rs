@@ -74,11 +74,9 @@ pub fn begin_shutdown() {
     window::release_single_instance();
 }
 
-/// 各组件的默认尺寸（设计像素）。
-/// 现在只作为「预设档位」的推导结果存在：小 102×102、中 210×102、大 210×126；
-/// 固定尺寸的组件（音乐卡）直接看 `config::fixed_dims`。
+/// 各组件的默认尺寸（设计像素）：小 102×102、中 210×102、大 210×126。
 pub fn widget_size(kind: &str) -> (f64, f64) {
-    config::dims_for(kind, config::default_size(kind))
+    config::dims(config::default_size(kind))
 }
 
 pub fn run() {

@@ -29,28 +29,6 @@ pub fn dims(size: &str) -> (f64, f64) {
     }
 }
 
-/// 音乐卡：尺寸不跟三档走，而是一个固定的横向长条。
-///
-/// 三段式（跳动音符 / 歌词 / 播放控制）上下叠放，210 宽的一行只放得下十来个字，
-/// 歌词基本没法看；所以单独给一块 642×102：宽是 6 的整数倍（吸附网格对得上），
-/// 高正好等于中号卡，同一行里跟其它卡片齐平。
-pub const MUSIC_W: f64 = 642.0;
-pub const MUSIC_H: f64 = 102.0;
-
-/// 固定尺寸的组件在这里登记（kind → 宽高）。没登记的走三档 `dims(size)`。
-/// 前端 widgets.js 的 REGISTRY[*].fixed 是同一套数，`npm run check:dims` 会核对。
-pub fn fixed_dims(kind: &str) -> Option<(f64, f64)> {
-    match kind {
-        "music" => Some((MUSIC_W, MUSIC_H)),
-        _ => None,
-    }
-}
-
-/// 组件实际尺寸：固定尺寸的组件不受档位影响，其余按档位（perf 另有自己的算法）。
-pub fn dims_for(kind: &str, size: &str) -> (f64, f64) {
-    fixed_dims(kind).unwrap_or_else(|| dims(size))
-}
-
 /// 某个组件允许的尺寸档位。
 ///
 /// v0.7 起除备忘录外一律取消「大」：210×126 在桌面上太占地方，而多出来的
@@ -59,9 +37,7 @@ pub fn dims_for(kind: &str, size: &str) -> (f64, f64) {
 pub fn sizes_for(kind: &str) -> &'static [&'static str] {
     match kind {
         "notes" => &["m", "l"],
-        // 音乐卡的尺寸是固定的（见 fixed_dims），档位只是占位：留着 "m" 是为了
-        // 配置里的 size 字段永远有合法值，右键菜单/组件库也不会出现换尺寸的入口
-        "launcher" | "calendar" | "perf" | "music" => &["m"],
+        "launcher" | "calendar" | "perf" => &["m"],
         _ => &["s", "m"],
     }
 }
@@ -422,7 +398,7 @@ fn normalize_color(s: &mut String) {
 
 fn widget(kind: &str, x: f64, y: f64) -> WidgetCfg {
     let size = default_size(kind).to_string();
-    let (w, h) = dims_for(kind, &size);
+    let (w, h) = dims(&size);
     WidgetCfg {
         id: format!("{kind}-{}", next_seq()),
         kind: kind.into(),
@@ -726,14 +702,13 @@ pub fn normalize(cfg: &mut Config, design_w: f64, design_h: f64) {
         if !allowed.contains(&w.size.as_str()) {
             w.size = default_size(&w.kind).to_string();
         }
-        // perf 是动态尺寸：宽度跟指标数走，不能被 dims(size) 拉回中号固定宽；
-        // 音乐卡是固定尺寸，同样不看档位
+        // perf 是动态尺寸：宽度跟指标数走，不能被 dims(size) 拉回中号固定宽
         let (cw, ch) = if w.kind == "perf" {
             // 温度是主指标的开关，不是一列：先把老配置里的独立温度键拆掉再算列数
             normalize_perf_metrics(&mut w.metrics, &mut w.perf_temps);
             perf_dims(w.metrics.len())
         } else {
-            dims_for(&w.kind, &w.size)
+            dims(&w.size)
         };
         w.w = cw;
         w.h = ch;
@@ -914,16 +889,17 @@ mod tests {
     }
 
     #[test]
-    fn normalize_keeps_music_widget_at_its_fixed_size() {
+    fn music_widget_uses_small_and_medium_sizes() {
+        assert_eq!(sizes_for("music"), &["s", "m"]);
         let mut c = sample();
         c.widgets.push(WidgetCfg {
             id: "music-1".into(),
             kind: "music".into(),
             x: 186.0,
             y: 600.0,
-            // 脏数据写了个别的档位：固定尺寸组件不该被档位带偏
             size: "s".into(),
-            w: 210.0,
+            // 老版本写死 642×102，升级后按当前档位重算
+            w: 642.0,
             h: 102.0,
             material: String::new(),
             metrics: Vec::new(),
@@ -933,9 +909,15 @@ mod tests {
         });
         normalize(&mut c, 1920.0, 1080.0);
         let w = c.widgets.last().unwrap();
-        assert_eq!((w.w, w.h), (MUSIC_W, MUSIC_H));
-        assert_eq!(w.size, "m", "档位只当占位值归一，不影响实际宽高");
-        assert_eq!(MUSIC_W as i64 % GRID as i64, 0, "宽度必须落在吸附网格上");
+        assert_eq!((w.w, w.h), dims("s"), "小号 102×102");
+        assert_eq!(w.size, "s");
+
+        c.widgets.last_mut().unwrap().size = "m".into();
+        c.widgets.last_mut().unwrap().w = 642.0;
+        normalize(&mut c, 1920.0, 1080.0);
+        let w = c.widgets.last().unwrap();
+        assert_eq!((w.w, w.h), dims("m"), "中号 210×102");
+        assert_eq!(w.size, "m");
     }
 
     #[test]

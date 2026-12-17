@@ -410,7 +410,7 @@ function renderWidgets() {
       const def = REGISTRY[w.kind] || { name: w.kind, desc: '' };
       const cur = w.size || 'm';
       const allowed = def.sizes || ['m'];
-      // 固定尺寸的组件（音乐卡）没有档位可选：三个按钮换成一句「固定 642×102」，
+      // 固定尺寸的组件没有档位可选：三个按钮换成一句提示，
       // 免得出现三个全禁用的按钮，看着像坏了
       const fixed = def.fixed || null;
       const seg = fixed
@@ -2228,7 +2228,7 @@ async function toggleSwitch(key) {
         x: 186,
         y: 600,
         size: 'm',
-        w: 642,
+        w: 210,
         h: 102,
         material: '',
         metrics: [],
