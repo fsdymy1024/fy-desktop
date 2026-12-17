@@ -666,6 +666,16 @@ body[data-page="about"] .page-about {
   cursor: default;
 }
 
+/* 归在「其它」分类的组件没有档位可切，只显示一个静态标签 */
+.seg button.other {
+  opacity: 1;
+  cursor: default;
+}
+
+.srow2 .right .pp-toggle {
+  white-space: nowrap;
+}
+
 .iconbtn {
   width: 24px;
   height: 24px;
@@ -942,7 +952,7 @@ body[data-page="about"] .page-about {
 
 .sizes {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 10px;
   margin-top: 11px;
 }

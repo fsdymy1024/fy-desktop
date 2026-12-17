@@ -11,7 +11,7 @@
  */
 
 import { invoke, invokeRetry, listen } from './bridge.js';
-import { REGISTRY, ORDER, SIZE_LABEL, dimsOf, launcherSvg, PERF_METRICS } from './widgets.js';
+import { REGISTRY, ORDER, SIZE_LABEL, dimsOf, perfDims, launcherSvg, PERF_METRICS } from './widgets.js';
 import { pad2 } from './util.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -116,6 +116,12 @@ const GLYPHS = {
     i: '<path d="M9 18V5l11-2.5V15"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="15" r="3"/>',
     m: '♪ 播放',
     s: '歌词 · 控制'
+  },
+  organizer: {
+    c: '#c9a227',
+    i: '<rect x="3" y="4" width="7.5" height="7" rx="1.5"/><rect x="13.5" y="4" width="7.5" height="7" rx="1.5"/><rect x="3" y="14" width="18" height="6.5" rx="1.5"/><path d="M6 7.5h1.5M16.5 7.5h1.5M6.5 17.2h11"/>',
+    m: '收纳',
+    s: '桌面分组'
   }
 };
 
@@ -130,6 +136,14 @@ function galleryGlyph(kind) {
 }
 const MATERIAL_KEYS = ['glass', 'dusk', 'solid', 'spectrum'];
 const CORNER_KEYS = CORNERS.map(([k]) => k);
+// 「其它」尺寸分类：桌面收纳面板与游戏性能不按小 / 中 / 大三档归类
+const OTHER_ORDER = ['organizer', 'perf'];
+const GALLERY_EXTRA = {
+  organizer: {
+    name: '桌面收纳',
+    desc: '把桌面图标收进分组，宽度固定、高度随内容自适应'
+  }
+};
 
 const H = {
   cfg: null,
@@ -400,6 +414,15 @@ function chipsHtml() {
     <span class="chip">开机自启 <b>${H.autostart ? '已开启' : '已关闭'}</b></span>`;
 }
 
+/** 桌面可见组件数：可见卡片 + 收纳面板（面板也计入一个组件，最后一个不可移除）。 */
+function desktopComponentCount() {
+  const widgets = H.cfg?.widgets || [];
+  return (
+    widgets.filter((w) => w.visible !== false).length +
+    (H.cfg?.organizer?.enabled !== false ? 1 : 0)
+  );
+}
+
 function renderWidgets() {
   const list = $('#wlist');
   if (!list) return;
@@ -410,11 +433,13 @@ function renderWidgets() {
       const def = REGISTRY[w.kind] || { name: w.kind, desc: '' };
       const cur = w.size || 'm';
       const allowed = def.sizes || ['m'];
-      // 固定尺寸的组件没有档位可选：三个按钮换成一句提示，
-      // 免得出现三个全禁用的按钮，看着像坏了
+      // 尺寸显示统一为「小 / 中 / 大 / 其它」：游戏性能宽度随指标数变化，归入「其它」，
+      // 不再显示固定尺寸或三档按钮；固定尺寸组件同理。
       const fixed = def.fixed || null;
-      const seg = fixed
-        ? `<span class="chip">固定尺寸</span>`
+      const other = w.kind === 'perf' || !!fixed;
+      const sizeText = other ? SIZE_LABEL.o : SIZE_LABEL[cur];
+      const seg = other
+        ? `<button class="on other" type="button">${SIZE_LABEL.o}</button>`
         : ['s', 'm', 'l']
             .map(
               (k) =>
@@ -439,16 +464,15 @@ function renderWidgets() {
         meta = `${meta}${meta ? '<br>' : ''}<em>桌面显示已关闭 · 设置已保留</em>`;
       }
 
-      const canRemove = widgets.length > 1;
+      // 隐藏的卡片移除不影响桌面数量；可见组件只剩一个时不可移除（收纳面板计入）
+      const canRemove = w.visible === false || desktopComponentCount() > 1;
       // 预览小图沿用「添加组件」页的组件主题色，尺寸仍按列表里的小方块走
       const accent = GLYPHS[w.kind]?.c || '';
       return `<div class="wrow" data-id="${esc(w.id)}">
           <div class="prev"><div class="sk"${accent ? ` style="--pk:${accent}"` : ''}>${
         def.preview ? def.preview(cur) : ''
       }</div></div>
-          <div class="who"><b>${esc(def.name)}</b><span>${
-        fixed ? `固定 ${fixed.join('×')}` : `${SIZE_LABEL[cur]}号 · ${dimsOf(cur).join('×')}`
-      }</span></div>
+          <div class="who"><b>${esc(def.name)}</b><span>${sizeText}</span></div>
           <div class="meta">${meta}</div>
           <div class="seg">${seg}</div>
           <button class="iconbtn danger" data-act="remove" data-id="${esc(w.id)}" title="${
@@ -459,24 +483,64 @@ function renderWidgets() {
         </div>`;
     })
     .join('');
+
+  // 桌面收纳面板也列进「我的组件」，尺寸归入「其它」；移除只关掉桌面显示，分组和文件都保留
+  const org = H.cfg?.organizer;
+  if (org) {
+    const orgOn = org.enabled !== false;
+    const orgCanRemove = orgOn && desktopComponentCount() > 1;
+    const orgGroups = org.groups?.length || 0;
+    list.insertAdjacentHTML(
+      'beforeend',
+      `<div class="wrow" data-id="__organizer">
+          <div class="prev"><div class="sk" style="--pk:#c9a227"><b>收纳</b><span>${orgGroups} 组</span></div></div>
+          <div class="who"><b>桌面收纳</b><span>${SIZE_LABEL.o}</span></div>
+          <div class="meta">桌面图标分组收纳面板<br><em>${
+            orgOn
+              ? `${orgGroups} 个分组 · 移除只关掉桌面显示，分组和文件都保留`
+              : '桌面显示已关闭 · 可在「添加组件 → 其它」重新添加'
+          }</em></div>
+          <div class="seg"><button class="on other" type="button">${SIZE_LABEL.o}</button></div>
+          <button class="iconbtn danger" data-act="organizer-remove" title="${
+            orgOn ? (orgCanRemove ? '移除桌面收纳' : '至少保留一个组件') : '桌面显示已关闭'
+          }" ${orgCanRemove ? '' : 'disabled'}>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>
+          </button>
+        </div>`
+    );
+  }
 }
 
 function sizesOf(kind) {
   return REGISTRY[kind]?.sizes || ['m'];
 }
 
+function galleryItem(kind) {
+  return REGISTRY[kind] || GALLERY_EXTRA[kind] || null;
+}
+
+/** 桌面收纳 / 游戏性能已在桌面时，画廊卡片显示「已在桌面」而不重复添加 */
+function galleryAdded(kind) {
+  if (kind === 'organizer') return H.cfg?.organizer?.enabled !== false;
+  if (kind === 'perf') {
+    const w = perfWidget();
+    return !!w && w.visible !== false;
+  }
+  return false;
+}
+
 function renderGallery() {
   const tabs = $('#gtabs');
   if (!tabs) return;
-  const counts = { s: 0, m: 0, l: 0 };
+  const counts = { s: 0, m: 0, l: 0, o: OTHER_ORDER.length };
   for (const k of ORDER) for (const size of sizesOf(k)) counts[size]++;
 
-  tabs.innerHTML = ['s', 'm', 'l']
+  tabs.innerHTML = ['s', 'm', 'l', 'o']
     .map((k) => {
-      const [w, h] = dimsOf(k);
+      const em = k === 'o' ? '' : `<em>${dimsOf(k).join('×')}</em>`;
       return `<button data-size-tab="${k}" class="${k === H.size ? 'on' : ''}" ${
         counts[k] ? '' : 'disabled'
-      }>${SIZE_LABEL[k]}<em>${w}×${h}</em></button>`;
+      }>${SIZE_LABEL[k]}${em}</button>`;
     })
     .join('');
 
@@ -487,12 +551,15 @@ function renderGallery() {
         `<button class="matbtn ${k === H.cfg.material ? 'on' : ''}" data-setmat="${k}" data-m="${k}"><i></i>${label}</button>`
     ).join('');
 
-  $('#ggrid').innerHTML = ORDER.filter((kind) => sizesOf(kind).includes(H.size))
+  const kinds = H.size === 'o' ? OTHER_ORDER : ORDER.filter((kind) => sizesOf(kind).includes(H.size));
+  $('#ggrid').innerHTML = kinds
     .map((kind) => {
-      const d = REGISTRY[kind];
+      const d = galleryItem(kind);
+      if (!d) return '';
+      const added = galleryAdded(kind);
       return `<button class="gcard" data-kind="${kind}">
-          <div class="gprev" data-kind="${kind}" data-size="${H.size}">${galleryGlyph(kind)}</div>
-          <div class="gname">${esc(d.name)}<span class="add">＋ 添加</span></div>
+          <div class="gprev" data-kind="${kind}" data-size="${H.size === 'o' ? 'm' : H.size}">${galleryGlyph(kind)}</div>
+          <div class="gname">${esc(d.name)}<span class="add">${added ? '已在桌面' : '＋ 添加'}</span></div>
           <div class="gdesc">${esc(d.desc || '')}</div>
         </button>`;
     })
@@ -1985,7 +2052,10 @@ function bindEvents() {
       return renderWidgets();
     }
     if (act === 'remove') {
-      if (H.cfg.widgets.length <= 1) return toast('至少保留一个组件');
+      const target = H.cfg.widgets.find((x) => x.id === id);
+      if (target && target.visible !== false && desktopComponentCount() <= 1) {
+        return toast('至少保留一个组件');
+      }
       send({ type: 'remove-widget', id });
       H.cfg.widgets = H.cfg.widgets.filter((x) => x.id !== id);
       return renderWidgets();
@@ -2140,9 +2210,62 @@ async function refreshDesktop() {
 /* ============================ 动作 ============================ */
 
 function addWidget(kind) {
+  // 「其它」分类里的两项不是普通组件：桌面收纳是面板开关，游戏性能宽度随指标数变化
+  if (kind === 'organizer') {
+    if (!H.cfg.organizer) return;
+    if (H.cfg.organizer.enabled === false) {
+      H.cfg.organizer.enabled = true;
+      send({ type: 'set-organizer', on: true });
+      renderWidgets();
+      renderGallery();
+      renderSwitches();
+      return toast('已添加「桌面收纳」');
+    }
+    return toast('「桌面收纳」已在桌面');
+  }
+  if (kind === 'perf') {
+    const w = perfWidget();
+    if (w) {
+      if (w.visible === false) {
+        w.visible = true;
+        send({ type: 'set-widget-visible', id: w.id, visible: true });
+        renderWidgets();
+        renderGallery();
+        renderPerf();
+        renderSwitches();
+        return toast('已把「游戏性能」添加到桌面');
+      }
+      return toast('「游戏性能」已在桌面');
+    }
+    const metrics = perfWidgetMetrics();
+    const temps = H.perf.temps.filter((k) => metrics.includes(k));
+    const [pw, ph] = perfDims(metrics.length);
+    H.cfg.widgets = H.cfg.widgets || [];
+    H.cfg.widgets.push({
+      id: 'perf',
+      kind: 'perf',
+      x: 0,
+      y: 0,
+      size: 'm',
+      w: pw,
+      h: ph,
+      material: '',
+      metrics: metrics.slice(),
+      perf_temps: temps.slice(),
+      weather_region: '',
+      visible: true
+    });
+    send({ type: 'add-widget', id: 'perf', kind: 'perf', size: 'm', anchor: 'top-center', metrics, temps });
+    renderWidgets();
+    renderGallery();
+    renderPerf();
+    renderSwitches();
+    return toast('已把「游戏性能」添加到桌面');
+  }
   send({ type: 'add-widget', kind, size: H.size, material: '' });
   const def = REGISTRY[kind];
   toast(def?.fixed ? `已添加「${def.name}」` : `已添加「${def?.name || kind}」${SIZE_LABEL[H.size]}号`);
+  renderGallery();
 }
 
 function setMaterial(mat) {
@@ -2247,6 +2370,11 @@ async function toggleSwitch(key) {
   if (key === 'organizer') {
     if (!H.cfg.organizer) return;
     const want = H.cfg.organizer.enabled === false;
+    // 面板也计入桌面组件：关掉它相当于移除，桌面只剩它时必须拦住
+    if (!want && desktopComponentCount() <= 1) {
+      renderSwitches();
+      return toast('至少保留一个组件');
+    }
     H.cfg.organizer.enabled = want;
     renderSwitches();
     send({ type: 'set-organizer', on: want });

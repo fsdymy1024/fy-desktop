@@ -49,7 +49,7 @@ export const SIZE_DIMS = {
   m: [MW, S],
   l: [MW, S + 24]
 };
-export const SIZE_LABEL = { s: '小', m: '中', l: '大' };
+export const SIZE_LABEL = { s: '小', m: '中', l: '大', o: '其它' };
 export const dimsOf = (size) => SIZE_DIMS[size] || SIZE_DIMS.m;
 
 /* ---------------- perf 卡片：每列宽度固定 = PERF_CELL，卡片宽 = 列宽之和。
@@ -1377,7 +1377,7 @@ export const REGISTRY = {
   }
 };
 
-// 游戏性能是游戏场景的信息面板，尺寸/用途都和桌面组件不同，
-// 只在「游戏性能」页管理，不进「添加组件」画廊。
-// 音乐控制不进「添加组件」画廊：它在控制中心自己的「音乐控制」页里用开关显示/隐藏
-export const ORDER = ['weather', 'clock', 'calendar', 'system', 'network', 'launcher', 'notes', 'digital'];
+// 「添加组件」画廊的普通组件顺序（小 / 中 / 大三档归类）。
+// 音乐控制也放进画廊，按小 / 中两档展示；游戏性能与桌面收纳归在「其它」分类里，
+// 由 hub.js 单独管理，不占这三档。
+export const ORDER = ['weather', 'clock', 'calendar', 'system', 'network', 'launcher', 'notes', 'digital', 'music'];
