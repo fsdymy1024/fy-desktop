@@ -331,14 +331,15 @@ export function renderOrganizer(el, cfg, view, handlers) {
   return { shelves };
 }
 
-/** 顶部标题栏的时间：跟在「N 组 · M 项」后面，秒开启时把秒缩成小字
- *  （和时钟组件一样用 <small> 降一档字号），关闭秒时只留 HH:MM。 */
+/** 顶部标题栏的时间：跟在「N 组 · M 项」后面，前面加 YYYYMMDD 日期；
+ *  秒开启时把秒缩成小字（和时钟组件一样用 <small> 降一档字号），关闭秒时只留 HH:MM。 */
 export function paintOrganizerClock(root, showSeconds = true) {
   const el = (root || document).querySelector('.org-time');
   if (!el) return;
   const d = new Date();
+  const ymd = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
   const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  el.innerHTML = showSeconds ? `${hm}<small>${pad2(d.getSeconds())}</small>` : hm;
+  el.innerHTML = `${ymd} ${showSeconds ? `${hm}<small>${pad2(d.getSeconds())}</small>` : hm}`;
 }
 
 function drawOrgSpark(svg, vals, key, hue) {

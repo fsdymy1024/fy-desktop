@@ -6,7 +6,7 @@
  */
 
 import { invoke, invokeRetry, listen, emitTo } from './bridge.js';
-import { REGISTRY, setShowSeconds, SIZE_LABEL, dimsOf, perfDims, GAP, MW, launcherSvg } from './widgets.js';
+import { REGISTRY, setShowSeconds, SIZE_LABEL, dimsOf, perfDims, GAP, MW, S as CARD_S, launcherSvg } from './widgets.js';
 import { renderOrganizer, groupAtPoint, resetLoose, clearIconCache, paintOrganizerClock, paintOrganizerNet } from './organizer.js';
 import { clamp } from './util.js';
 
@@ -990,8 +990,9 @@ async function refreshDesktop() {
   renderPanel();
 }
 
-/** 收纳面板最小可见高度（设计像素）：至少让面板标题栏与底部操作行都在任务栏上方。 */
-const ORG_MIN_H = 120;
+/** 收纳面板最小可见高度（设计像素）：中尺寸组件的两倍高度 + 一条最小缝隙
+ *  （2 × 102 + 6 = 210）。向下拖动压高时到这里为止，至少留出两排图标的位置。 */
+const ORG_MIN_H = 2 * CARD_S + GAP;
 
 /** 桌面收纳面板下边框与任务栏之间保留的距离（设计像素）。 */
 const PANEL_TASKBAR_GAP = 50;
@@ -1140,6 +1141,9 @@ const handlers = {
     items.push({ label: '新建分组…', act: () => handlers.addGroup() });
     items.push({ label: '在资源管理器中打开', act: () => handlers.openRoot() });
     items.push({ label: '刷新', act: () => handlers.refresh() });
+    // 和卡片右键菜单同一入口：打开控制中心的「添加组件」页
+    items.push({ sep: true });
+    items.push({ label: '添加组件…', act: () => openGal() });
     // 移除只关掉这块面板，分组和文件原样留在磁盘上，随时能从控制中心加回来
     items.push({ sep: true });
     items.push({
@@ -1285,12 +1289,20 @@ function attachPanelChrome(el) {
   el.querySelector('.grip')?.remove();
 
   el.addEventListener('pointerdown', (e) => {
+    // 只认左键：右键走面板菜单（organizer.js 的 oncontextmenu），
+    // 不能顺手启动移动，否则右键点标题栏会误把面板拖走。和卡片拖拽同一条规则。
+    if (e.button !== 0) return;
     if (!e.target.closest('.org-head')) return;
     if (e.target.closest('.iconbtn')) return;
     const o = S.cfg.organizer;
     const sx = e.clientX;
     const sy = e.clientY;
     const origin = { x: o.x, y: o.y };
+    // 只留吸附用的高度快照。下移上限不能再用「拖拽开始时的高度」算：
+    // 面板向下移动时会被 maxHeight 压矮、内容转为内部滚动，若用旧高度限制
+    // maxY，刚压矮一点就顶到上限、再也拖不动，表现为「动态高度调整失效」。
+    // 真正的底线是面板底边停在任务栏上方 PANEL_TASKBAR_GAP，
+    // 即 panelBottomLimit() 再减去最小可见高度 ORG_MIN_H。
     const oh = el.offsetHeight || 0;
     // 和卡片同一套吸附：先贴邻卡的边（含其它卡片），贴不上再落 6px 网格
     const { xs, ys } = refLines(null, false);
@@ -1298,7 +1310,7 @@ function attachPanelChrome(el) {
     updateHit();
     const onMove = (ev) => {
       const nx = clamp(origin.x + (ev.clientX - sx) / S.scale, 0, S.design.w - ORG_W);
-      const maxY = Math.max(0, Math.min(S.design.h - oh, panelBottomLimit() - ORG_MIN_H));
+      const maxY = Math.max(0, panelBottomLimit() - ORG_MIN_H);
       const ny = clamp(origin.y + (ev.clientY - sy) / S.scale, 0, maxY);
       const hitX = snapStart(nx, ORG_W, xs);
       const hitY = snapStart(ny, oh, ys);
