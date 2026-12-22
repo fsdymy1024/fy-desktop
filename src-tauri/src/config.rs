@@ -42,17 +42,17 @@ pub fn sizes_for(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// 性能卡片：每个指标一列，列宽 = PERF_CELL，卡片宽 = 所有列宽之和；
-/// 最左侧还有一列固定时间（不可增删），所以列数是「指标数 + 1」。
+/// 性能卡片：一列就是一个小尺寸组件（102×102），里面竖着叠两格，
+/// 每格宽 = 小组件宽，高 =（小组件高 - 最小缝隙）/ 2 = 48；列间横向再留 GRID。
 /// 与前端 widgets.js 的 perfDims() 是同一套数，normalize 用它重算 w/h。
-pub const PERF_CELL: f64 = 90.0;
-/// 高度取中号卡（102）的一半 = 51：桌面上是一根横条，不是一块面板。
-/// 这是唯一不按吸附网格 6 取整的高度，竖向叠放时缝隙会差半格。
-pub const PERF_ROW_H: f64 = 51.0;
+pub const PERF_CELL: f64 = S;
+pub const PERF_ROW_H: f64 = (S - GRID) / 2.0;
+/// 每列两格，时间占第一格；列数 = ceil((指标数 + 1) / 2)。
 pub fn perf_dims(count: usize) -> (f64, f64) {
     let n = count.min(12) as f64;
     // 时间列永远在，哪怕一个指标都没选
-    ((n + 1.0) * PERF_CELL, PERF_ROW_H)
+    let cols = ((n + 1.0) / 2.0).ceil();
+    (cols * PERF_CELL + (cols - 1.0) * GRID, S)
 }
 
 /// 温度从前是独立指标（cpuTemp / diskTemp / gpuTemp / memTemp），现在并进主指标列：
@@ -881,8 +881,24 @@ mod tests {
         normalize(&mut c, 1920.0, 1080.0);
         let w = c.widgets.last().unwrap();
         assert_eq!((w.w, w.h), perf_dims(3));
-        assert_eq!(w.w, 4.0 * PERF_CELL, "3 个指标 + 一列固定时间 = 4 列");
-        assert_eq!(w.h, PERF_ROW_H, "高度贴着四行内容走，不随指标数变");
+        // 3 个指标 + 一列固定时间 = 4 格，两格一列 → 两列小尺寸组件
+        assert_eq!(w.w, 2.0 * S + GRID, "两列小组件中间留一条最小缝隙");
+        assert_eq!(w.h, S, "整卡高度就是小尺寸组件的高度");
+        assert_eq!(PERF_ROW_H, (S - GRID) / 2.0, "单格高 =（小组件高 - 缝）/ 2");
+    }
+
+    #[test]
+    fn perf_dims_packs_two_cells_per_small_component() {
+        // 时间格恒在；每格 (102 - 6) / 2 = 48 高，两格叠成一个 102 高的小组件
+        assert_eq!(PERF_CELL, S);
+        assert_eq!(PERF_ROW_H, 48.0);
+        for (metrics, cols) in [(0, 1), (1, 1), (2, 2), (3, 2), (4, 3), (5, 3)] {
+            let (w, h) = perf_dims(metrics);
+            let expected = cols as f64 * S + (cols as f64 - 1.0) * GRID;
+            assert_eq!(w, expected, "{metrics} 个指标应排成 {cols} 列");
+            assert_eq!(h, S, "卡片高度始终是一个小尺寸组件的高度");
+        }
+        assert_eq!(perf_dims(99), perf_dims(12), "指标数封顶 12");
     }
 
     #[test]
@@ -1088,7 +1104,7 @@ mod tests {
         // cpuTemp 不是独立一列：折成 CPU 列 + 该列的温度开关；memTemp 没有传感器，直接丢
         assert_eq!(w.metrics, vec!["cpu".to_string(), "gpu".to_string()]);
         assert_eq!(w.perf_temps, vec!["cpu".to_string()]);
-        assert_eq!(w.w, 3.0 * PERF_CELL, "两列指标 + 一列固定时间");
+        assert_eq!(w.w, 2.0 * S + GRID, "两列指标 + 时间共 3 格，拼成两列小组件");
     }
 
     #[test]

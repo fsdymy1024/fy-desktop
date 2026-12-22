@@ -554,10 +554,10 @@ body[data-glass="1"] .surface::before {
   font-weight: 600;
 }
 
-/* --- 游戏性能：横排指标栏 --- */
-/* 一列两段：一行标题（点 + 名 + 量程），下面是绘图区。
-   走势线铺满整个绘图区，数值与副信息叠在绘图区左上角——数据和曲线共用一块地方，
-   不再像以前那样「上面文字、底下一条线」。 */
+/* --- 游戏性能：小尺寸组件拼成的指标网格 --- */
+/* 一列两格（时间 + 指标，或两格指标），格内两段：一行标题（点 + 名 + 量程），
+   下面是绘图区。走势线铺满整个绘图区，数值与副信息叠在绘图区左上角——数据和曲线
+   共用一块地方，不再像以前那样「上面文字、底下一条线」。 */
 .card[data-kind="perf"] > .body {
   padding: 0;
 }
@@ -580,6 +580,7 @@ body[data-glass="1"] .surface::before {
   overflow: hidden;
 }
 
+/* 收纳面板底栏的网络条也复用 .pf-row / .pf-item，保持平分整宽的排版 */
 .pf-item {
   position: relative;
   flex: 1 1 0;
@@ -589,12 +590,53 @@ body[data-glass="1"] .surface::before {
   /* 上留白让开 8px 的拖拽条，底边留给走势线 */
   padding: 5px 8px 1px;
   overflow: hidden;
-  /* 相邻格子共用一条分隔线：只画左边框，格子之间不留缝 */
+  /* 相邻格子共用一条分隔线：只画左边框 */
   border-left: 1px solid rgba(120, 90, 70, .14);
 }
 
 .pf-item:first-child {
   border-left: 0;
+}
+
+/* 游戏性能专用：一列 = 一个小尺寸组件，两格各占半高，中间和列间都留 GAP。
+   这些规则只在 perf 卡里生效，不影响复用同一套类名的收纳面板网络条。 */
+.card[data-kind="perf"] .pf-row {
+  gap: 6px;
+}
+
+.card[data-kind="perf"] .pf-col {
+  position: relative;
+  flex: 0 0 102px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+}
+
+.card[data-kind="perf"] .pf-col > .pf-item {
+  /* (102 - 6) / 2 = 48：两格叠起来正好一个小尺寸组件的高度 */
+  flex: 0 0 48px;
+  border-left: 1px solid rgba(120, 90, 70, .14);
+}
+
+.card[data-kind="perf"] .pf-col:first-child > .pf-item {
+  border-left: 0;
+}
+
+/* 横向隔离线：画在两格之间的 6px 缝正中，左右各缩进 8px。
+   竖线只在每格自身的左边框上，被这道缝打断；横线又不碰到格子的左边缘，
+   所以横竖线不相交，缝隙仍是完整的一条 6px。 */
+.card[data-kind="perf"] .pf-col--pair::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 50%;
+  height: 1px;
+  margin-top: -.5px;
+  background: rgba(120, 90, 70, .14);
+  pointer-events: none;
 }
 
 .pf-head {
@@ -784,6 +826,11 @@ body[data-glass="1"] .surface::before {
    色带内容由 widgets.js 的 perfWash() 算好写进 --pf-wash（列数变了要重算）。 */
 .card[data-material="spectrum"][data-kind="perf"] .pf-item {
   border-left: 0;
+}
+
+/* 色谱材质靠连续色带过渡，不画任何分隔线（竖线已在上面去掉，横线同理） */
+.card[data-material="spectrum"][data-kind="perf"] .pf-col--pair::after {
+  display: none;
 }
 
 .card[data-material="spectrum"][data-kind="perf"] .pf-row {

@@ -21,7 +21,7 @@ function expr(text, name, env) {
   );
   if (!m) return NaN;
   const rhs = m[1].trim();
-  if (!/^[\w\s.()+*-]+$/.test(rhs)) return NaN;
+  if (!/^[\w\s.()+*\/-]+$/.test(rhs)) return NaN;
   const sub = rhs.replace(/[A-Za-z_]\w*/g, (id) => (id in env ? String(env[id]) : 'NaN'));
   try {
     return Function(`'use strict';return (${sub});`)();

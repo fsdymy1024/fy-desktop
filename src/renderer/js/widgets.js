@@ -52,17 +52,18 @@ export const SIZE_DIMS = {
 export const SIZE_LABEL = { s: '小', m: '中', l: '大', o: '其它' };
 export const dimsOf = (size) => SIZE_DIMS[size] || SIZE_DIMS.m;
 
-/* ---------------- perf 卡片：每列宽度固定 = PERF_CELL，卡片宽 = 列宽之和。
- *  最左侧永远有一列时间（不可增删），所以列数 = 指标数 + 1。
- *  和 config.rs 的 perf_dims() 是同一套数。 */
-export const PERF_CELL = 90;
-/** 卡片高度取中号卡（102）的一半 = 51：桌面上是一根横条，不是一块面板。
- *  这是全项目唯一不按吸附网格（6）取整的高度，竖向叠放时缝隙会差半格。 */
-export const PERF_ROW_H = 51;
+/* ---------------- perf 卡片：一列就是一个小尺寸组件（102×102），
+ *  里面竖着叠两格，每格宽 = 小组件宽，高 =（小组件高 - 最小缝隙）/ 2 = 48。
+ *  列与列横向再留 GAP，和 config.rs 的 perf_dims() 是同一套数。 */
+export const PERF_CELL = S;
+export const PERF_ROW_H = (S - GAP) / 2;
+/** 每列两格，时间占第一格；列数 = ceil((指标数 + 1) / 2)。 */
 export function perfDims(count) {
   const n = Math.max(0, Math.min(12, count || 0));
   // 时间列永远在，哪怕一个指标都没选
-  return [(n + 1) * PERF_CELL, PERF_ROW_H];
+  const cells = n + 1;
+  const cols = Math.ceil(cells / 2);
+  return [cols * PERF_CELL + (cols - 1) * GAP, S];
 }
 
 /* ---------------- 游戏性能：共享指标定义 ---------------- */
@@ -1171,10 +1172,10 @@ export const REGISTRY = {
   perf: {
     kind: 'perf',
     name: '游戏性能',
-    desc: '横排显示所选指标，最左侧固定时间；在游戏性能页点选可增删',
+    desc: '两格一列排列所选指标，时间固定在第一格；在游戏性能页点选可增删',
     sizes: ['m'],
     def: 'm',
-    preview: () => `<b>横排</b><span>时间 · CPU · 内存…</span>`,
+    preview: () => `<b>两格一列</b><span>时间 · CPU · 内存…</span>`,
     mount(body, ctx) {
       // 指标列表存在组件自己的配置里（w.metrics），控制中心改完直接推给这个实例。
       // 温度开关是同一份配置上的第二个数组（w.perf_temps），只记「哪些列要看温度」。
@@ -1303,7 +1304,13 @@ export const REGISTRY = {
         const sig = keys.join(',');
         if (sig === built) return;
         built = sig;
-        row.innerHTML = itemHtml('time') + keys.map(itemHtml).join('');
+        // 时间 + 指标按每列两格分组：两格叠成一个小尺寸组件，列间留 GAP
+        const cells = ['time', ...keys];
+        const groups = [];
+        for (let i = 0; i < cells.length; i += 2) groups.push(cells.slice(i, i + 2));
+        row.innerHTML = groups
+          .map((g) => `<div class="pf-col${g.length === 2 ? ' pf-col--pair' : ''}">${g.map(itemHtml).join('')}</div>`)
+          .join('');
         cols = [...row.querySelectorAll('.pf-item')].map((el) => ({
           el,
           key: el.dataset.key,
